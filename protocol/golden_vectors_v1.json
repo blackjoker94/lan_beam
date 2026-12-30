@@ -1,0 +1,641 @@
+{
+  "version": "lanbeam/1",
+  "discoveryRequest": {
+    "proto": "lanbeam/1",
+    "type": "DISCOVER_REQ",
+    "deviceId": "phone-uuid-1",
+    "deviceName": "Pixel-8",
+    "platform": "android",
+    "httpsPort": 45821,
+    "certFp": "",
+    "capabilities": ["pairing.v1"],
+    "ts": 1767012000000
+  },
+  "discoveryResponse": {
+    "proto": "lanbeam/1",
+    "type": "DISCOVER_RES",
+    "deviceId": "pc-uuid-1",
+    "deviceName": "Work-Laptop",
+    "platform": "windows",
+    "httpsPort": 45821,
+    "certFp": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+    "capabilities": ["pairing.v1"],
+    "macAddress": "AA:BB:CC:DD:EE:FF",
+    "ts": 1767012000000
+  },
+  "pairingQr": {
+    "uri": "lanbeam://pair?v=1&id=pc-uuid-1&name=Gaming+PC&ips=192.168.1.15%2C192.168.137.1&port=45821&fp=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4&nonce=nonce-abc123&pin=482917",
+    "expected": {
+      "version": "1",
+      "deviceId": "pc-uuid-1",
+      "deviceName": "Gaming PC",
+      "ips": ["192.168.1.15", "192.168.137.1"],
+      "port": 45821,
+      "certFp": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+      "nonce": "nonce-abc123",
+      "pin": "482917"
+    }
+  },
+  "wireEnvelopes": [
+    {
+      "id": "env-1",
+      "type": "session.hello",
+      "ts": 1767012345000,
+      "payload": {
+        "deviceId": "phone-1",
+        "deviceName": "Pixel-8",
+        "platform": "android",
+        "capabilities": ["pairing.v1"]
+      }
+    },
+    {
+      "id": "env-2",
+      "type": "session.ack",
+      "ts": 1767012345100,
+      "payload": {
+        "deviceId": "pc-1",
+        "deviceName": "Gaming-PC",
+        "platform": "windows",
+        "capabilities": ["pairing.v1"],
+        "macAddress": "AA:BB:CC:DD:EE:FF"
+      }
+    },
+    {
+      "id": "env-3",
+      "type": "system.ping",
+      "ts": 1767012350000,
+      "payload": { "seq": 1 }
+    },
+    {
+      "id": "env-4",
+      "type": "system.pong",
+      "ts": 1767012350004,
+      "payload": { "echoTs": 1767012350000 }
+    },
+    {
+      "id": "env-5",
+      "type": "session.unpair",
+      "ts": 1767012360000,
+      "payload": {}
+    }
+  ],
+  "hmacPairingProof": {
+    "pin": "482917",
+    "nonce": "test-nonce-xyz-12345",
+    "clientCertFp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "serverCertFp": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "clientDeviceId": "client-device-1",
+    "expectedProofHex": "accab0baa044c7a93bd078ce5a56a5b5908f0be6332f541c7ea58bd84c955b23"
+  },
+  "udpInputMac": {
+    "senderDeviceId": "phone-1",
+    "sessionId": "sess-99",
+    "authToken": "tok_test_secret_1234567890",
+    "seq": 42,
+    "kind": "m",
+    "dx": 12,
+    "dy": -7,
+    "expectedMessage": "lanbeam/1|input|phone-1|sess-99|42|m|12|-7",
+    "expectedMacHex": "00ed69238114475c22884a0e6155987be89236db0f9cdd731b1f99dc0c678a2c"
+  },
+  "invalidIpv4s": [
+    "",
+    "999.1.1.1",
+    "01.2.3.4",
+    "192.168.1",
+    "192.168.1.1.1",
+    "abc.def.ghi.jkl"
+  ],
+  "invalidQrUris": [
+    "https://example.com/pair?v=1",
+    "lanbeam://pair?v=2&id=1&name=PC&ips=192.168.1.10&port=45821&fp=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4&nonce=n&pin=123456",
+    "lanbeam://pair?v=1&id=1&name=PC&ips=999.1.1.1&port=45821&fp=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4&nonce=n&pin=123456",
+    "lanbeam://pair?v=1&id=1&name=PC&ips=192.168.1.10&port=70000&fp=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4&nonce=n&pin=123456",
+    "lanbeam://pair?v=1&id=1&name=PC&ips=192.168.1.10&port=45821&fp=short&nonce=n&pin=123456",
+    "lanbeam://pair?v=1&id=1&name=PC&ips=192.168.1.10&port=45821&fp=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4&nonce=n&pin=12ab56"
+  ],
+  "phase2WireEnvelopes": [
+    {
+      "id": "clip-1",
+      "type": "clipboard.push",
+      "ts": 1767013000000,
+      "payload": {
+        "text": "hello",
+        "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        "autoSync": false
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "clipboard.pull_req",
+      "ts": 1767013001000,
+      "payload": {
+        "requestId": "req-abc-1"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "clipboard.pull_res",
+      "ts": 1767013001100,
+      "payload": {
+        "requestId": "req-abc-1",
+        "text": "hello",
+        "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        "empty": false
+      }
+    },
+    {
+      "id": "url-1",
+      "type": "url.open",
+      "ts": 1767013002000,
+      "payload": {
+        "url": "https://github.com/blackjoker94/lan_beam?tab=readme#phase2"
+      }
+    }
+  ],
+  "validHttpUrls": [
+    "https://github.com/blackjoker94/lan_beam?tab=readme#phase2",
+    "http://192.168.1.15:8080/",
+    "https://en.wikipedia.org/wiki/Dart_(programming_language)"
+  ],
+  "invalidHttpUrls": [
+    "",
+    "   ",
+    "file:///C:/Windows/System32/cmd.exe",
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "ftp://example.com/file.zip",
+    "mailto:test@example.com",
+    "lanbeam://pair?v=1",
+    "https://",
+    "https:///path",
+    "https://.example.com",
+    "https://example..com",
+    "https://example.com:0",
+    "https://example.com:99999",
+    "https://google.com@evil.example/login",
+    "https://@evil.example/login",
+    "https://example.com/a\nb",
+    "https://example.com/has space",
+    "https://example.com\\evil"
+  ],
+  "phase3WireEnvelopes": [
+    {
+      "id": "xfer-1",
+      "type": "transfer.offer",
+      "ts": 1767014000000,
+      "payload": {
+        "batchId": "batch-1",
+        "files": [
+          {
+            "transferId": "tx-1",
+            "fileName": "photo_01.jpg",
+            "sizeBytes": 2048576,
+            "mimeType": "image/jpeg",
+            "downloadTicket": "ticket-abc-123"
+          }
+        ]
+      }
+    },
+    {
+      "id": "xfer-2",
+      "type": "transfer.accept",
+      "ts": 1767014001000,
+      "payload": {
+        "batchId": "batch-1",
+        "accepted": true,
+        "transferIds": ["tx-1"]
+      }
+    },
+    {
+      "id": "xfer-3",
+      "type": "transfer.progress",
+      "ts": 1767014001500,
+      "payload": {
+        "transferId": "tx-1",
+        "bytesTransferred": 1048576,
+        "totalBytes": 2048576,
+        "status": "transferring"
+      }
+    },
+    {
+      "id": "xfer-4",
+      "type": "transfer.cancel",
+      "ts": 1767014002000,
+      "payload": {
+        "transferId": "tx-1",
+        "reason": "Cancelled by user"
+      }
+    }
+  ],
+  "pathSanitizerCases": {
+    "valid": [
+      { "input": "report.pdf", "expected": "report.pdf" },
+      { "input": "../../evil/../../secret.txt", "expected": "secret.txt" },
+      { "input": "C:\\Windows\\System32\\cmd.exe", "expected": "cmd.exe" },
+      { "input": "CON.txt", "expected": "_CON.txt" },
+      { "input": "lpt¹.log", "expected": "_lpt¹.log" },
+      { "input": "trailing...  ", "expected": "trailing" },
+      { "input": "a<b>c:d\"e|f?g*.apk", "expected": "a_b_c_d_e_f_g_.apk" }
+    ],
+    "invalid": [
+      "",
+      "   ",
+      ".",
+      "..",
+      "///",
+      "bad\u0000name.txt",
+      "line\nbreak.txt",
+      "c1\u0085ctrl.txt",
+      "..."
+    ]
+  },
+  "phase4WireEnvelopes": [
+    {
+      "id": "rem-1",
+      "type": "media.command",
+      "ts": 1767015000000,
+      "payload": {
+        "action": "volume_set",
+        "value": 72
+      }
+    },
+    {
+      "id": "rem-2",
+      "type": "media.state_req",
+      "ts": 1767015001000,
+      "payload": {}
+    },
+    {
+      "id": "rem-3",
+      "type": "media.state",
+      "ts": 1767015001200,
+      "payload": {
+        "volumePercent": 72,
+        "isMuted": false,
+        "activePlayerName": "PotPlayer",
+        "activePlayerTitle": "Blade Runner 2049",
+        "playerKind": "potPlayer"
+      }
+    },
+    {
+      "id": "rem-4",
+      "type": "power.schedule",
+      "ts": 1767015002000,
+      "payload": {
+        "mode": "sleep",
+        "durationSec": 1800
+      }
+    },
+    {
+      "id": "rem-5",
+      "type": "power.tick",
+      "ts": 1767015003000,
+      "payload": {
+        "active": true,
+        "mode": "sleep",
+        "remainingSec": 1799,
+        "endsAtMs": 1767016800000
+      }
+    },
+    {
+      "id": "rem-6",
+      "type": "power.cancel",
+      "ts": 1767015004000,
+      "payload": {}
+    }
+  ],
+  "phase5WireEnvelopes": [
+    {
+      "id": "inp-1",
+      "type": "input.udp_req",
+      "ts": 1767016000000,
+      "payload": {}
+    },
+    {
+      "id": "inp-2",
+      "type": "input.udp_ready",
+      "ts": 1767016000100,
+      "payload": {
+        "enabled": true,
+        "udpPort": 45822,
+        "sessionId": "udp-session-nonce-123"
+      }
+    },
+    {
+      "id": "inp-3",
+      "type": "input.pointer_move",
+      "ts": 1767016000200,
+      "payload": {
+        "dx": 14,
+        "dy": -9
+      }
+    },
+    {
+      "id": "inp-4",
+      "type": "input.pointer_click",
+      "ts": 1767016000300,
+      "payload": {
+        "button": "left",
+        "action": "double_click"
+      }
+    },
+    {
+      "id": "inp-5",
+      "type": "input.scroll",
+      "ts": 1767016000400,
+      "payload": {
+        "dx": 0,
+        "dy": -3
+      }
+    },
+    {
+      "id": "inp-6",
+      "type": "input.key_text",
+      "ts": 1767016000500,
+      "payload": {
+        "text": "Hello LanBeam"
+      }
+    },
+    {
+      "id": "inp-7",
+      "type": "input.key_special",
+      "ts": 1767016000600,
+      "payload": {
+        "key": "enter"
+      }
+    },
+    {
+      "id": "inp-8",
+      "type": "input.hotkey",
+      "ts": 1767016000700,
+      "payload": {
+        "hotkey": "fullscreen"
+      }
+    }
+  ],
+  "phase6WireEnvelopes": [
+    {
+      "id": "hud-1",
+      "type": "hud.telemetry_req",
+      "ts": 1767017000000,
+      "payload": {}
+    },
+    {
+      "id": "hud-2",
+      "type": "hud.telemetry",
+      "ts": 1767017000100,
+      "payload": {
+        "cpuPercent": 28,
+        "ramUsedMb": 11264,
+        "ramTotalMb": 32768,
+        "diskFreeGb": 215,
+        "diskTotalGb": 930,
+        "uptimeSec": 7325,
+        "hostLabel": "Gaming-PC"
+      }
+    },
+    {
+      "id": "hud-3",
+      "type": "hud.battery",
+      "ts": 1767017000200,
+      "payload": {
+        "percent": 18,
+        "isCharging": false,
+        "deviceName": "Pixel-8"
+      }
+    },
+    {
+      "id": "aud-1",
+      "type": "audio.endpoints",
+      "ts": 1767017000300,
+      "payload": {
+        "endpoints": [
+          {
+            "id": "{0.0.0.00000000}.{ep-1}",
+            "name": "Speakers (Realtek High Definition Audio)",
+            "category": "speakers",
+            "isDefault": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "aud-2",
+      "type": "audio.switch",
+      "ts": 1767017000400,
+      "payload": {
+        "endpointId": "{0.0.0.00000000}.{ep-1}"
+      }
+    }
+  ],
+  "phase7WireEnvelopes": [
+    {
+      "id": "cont-1",
+      "type": "continuity.call_state",
+      "ts": 1767018000000,
+      "payload": {
+        "state": "ringing",
+        "deviceName": "Pixel-8"
+      }
+    },
+    {
+      "id": "cont-2",
+      "type": "continuity.notification",
+      "ts": 1767018000100,
+      "payload": {
+        "appName": "Messages",
+        "title": "Bank Alert",
+        "body": "Your login code is 492 815. Do not share.",
+        "otpCode": "492815",
+        "formattedOtp": "492 815",
+        "deviceName": "Pixel-8"
+      }
+    },
+    {
+      "id": "cont-3",
+      "type": "continuity.locator_ring",
+      "ts": 1767018000200,
+      "payload": {
+        "action": "start",
+        "durationSec": 20
+      }
+    },
+    {
+      "id": "cont-4",
+      "type": "continuity.locator_state",
+      "ts": 1767018000300,
+      "payload": {
+        "ringing": true
+      }
+    }
+  ],
+  "otpExtractorCases": {
+    "valid": [
+      {
+        "input": "Bank Alert: Your login code is 492 815. Do not share.",
+        "rawCode": "492815",
+        "formattedCode": "492 815"
+      },
+      {
+        "input": "Use verification code 123-456 to sign in.",
+        "rawCode": "123456",
+        "formattedCode": "123 456"
+      },
+      {
+        "input": "G-654321 is your Google code.",
+        "rawCode": "654321",
+        "formattedCode": "654 321"
+      },
+      {
+        "input": "رمز التحقق الخاص بك هو 8842",
+        "rawCode": "8842",
+        "formattedCode": "8842"
+      },
+      {
+        "input": "<#> Your passcode is 1234 5678",
+        "rawCode": "12345678",
+        "formattedCode": "1234 5678"
+      }
+    ],
+    "ignored": [
+      "See you at 1234 Main Street tomorrow!",
+      "Your order total is $1299 from Store",
+      "Check https://example.com/verify/987654 for details",
+      "Your 2026 security summary is ready."
+    ]
+  },
+  "phase8WireEnvelopes": [
+    {
+      "id": "mesh-1",
+      "type": "backup.manifest_req",
+      "ts": 1767019000000,
+      "payload": {
+        "ruleId": "rule-dcim-1",
+        "folderLabel": "DCIM/Screenshots",
+        "files": [
+          {
+            "relativePath": "Screenshot_01.png",
+            "fileName": "Screenshot_01.png",
+            "sizeBytes": 412890,
+            "sha256": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+            "modifiedAtMs": 1767019000000
+          }
+        ]
+      }
+    },
+    {
+      "id": "mesh-2",
+      "type": "backup.manifest_res",
+      "ts": 1767019001000,
+      "payload": {
+        "ruleId": "rule-dcim-1",
+        "accepted": true,
+        "missingPaths": ["Screenshot_01.png"],
+        "alreadyBackedUpCount": 14,
+        "destinationLabel": "D:\\Photos\\Phone"
+      }
+    },
+    {
+      "id": "mesh-3",
+      "type": "backup.status",
+      "ts": 1767019005000,
+      "payload": {
+        "ruleId": "rule-dcim-1",
+        "status": "completed",
+        "backedUpCount": 1,
+        "skippedCount": 14,
+        "pendingCount": 0,
+        "lastSyncAtMs": 1767019005000,
+        "message": "Incremental backup complete"
+      }
+    }
+  ],
+  "phase9WireEnvelopes": [
+    {
+      "id": "stream-1",
+      "type": "stream.sessions",
+      "ts": 1767020000000,
+      "payload": {
+        "sessions": [
+          {
+            "sessionId": "sess-206-1",
+            "peerDeviceId": "phone-1",
+            "peerDeviceName": "Pixel-8",
+            "fileName": "Dune_Part_Two_4K.mkv",
+            "rootLabel": "Movies",
+            "byteOffset": 1048576,
+            "totalBytes": 25877184512,
+            "speedBytesPerSec": 19293798.4,
+            "startedAtMs": 1767019995000
+          }
+        ]
+      }
+    }
+  ],
+  "phase9ByteRangeCases": [
+    { "header": "bytes=0-1023", "totalSize": 10000, "kind": "partial", "start": 0, "end": 1023 },
+    { "header": "bytes=5000-", "totalSize": 10000, "kind": "partial", "start": 5000, "end": 9999 },
+    { "header": "bytes=5000-99999", "totalSize": 10000, "kind": "partial", "start": 5000, "end": 9999 },
+    { "header": "bytes=-500", "totalSize": 10000, "kind": "partial", "start": 9500, "end": 9999 },
+    { "header": "bytes=-99999", "totalSize": 1000, "kind": "partial", "start": 0, "end": 999 },
+    { "header": "bytes=10000-10005", "totalSize": 10000, "kind": "unsatisfiable" },
+    { "header": "bytes=500-400", "totalSize": 10000, "kind": "unsatisfiable" },
+    { "header": "bytes=-0", "totalSize": 10000, "kind": "unsatisfiable" },
+    { "header": "bytes=0-0", "totalSize": 0, "kind": "unsatisfiable" }
+  ],
+  "phase10WireEnvelopes": [
+    {
+      "id": "cap-1",
+      "type": "capture.mic_req",
+      "ts": 1767021000000,
+      "payload": {
+        "sampleRate": 16000,
+        "channels": 1
+      }
+    },
+    {
+      "id": "cap-2",
+      "type": "capture.mic_ready",
+      "ts": 1767021000100,
+      "payload": {
+        "enabled": true,
+        "udpPort": 45823,
+        "sessionId": "mic-sess-01",
+        "sampleRate": 16000,
+        "channels": 1
+      }
+    },
+    {
+      "id": "cap-3",
+      "type": "capture.mic_stop",
+      "ts": 1767021005000,
+      "payload": {}
+    },
+    {
+      "id": "cap-4",
+      "type": "capture.cam_stop",
+      "ts": 1767021006000,
+      "payload": {}
+    },
+    {
+      "id": "cap-5",
+      "type": "capture.state",
+      "ts": 1767021007000,
+      "payload": {
+        "allowScreenPeek": true,
+        "allowLanMic": true,
+        "allowLanCam": true
+      }
+    }
+  ],
+  "phase10UdpMicVector": {
+    "authToken": "tok_phase10_mic_golden_secret",
+    "deviceId": "phone-1",
+    "sessionId": "mic-sess-01",
+    "seq": 7,
+    "sampleRate": 16000,
+    "pcmHex": "0000e80318fcd007",
+    "expectedPacketHex": "4c424d310000000700003e8000070b000870686f6e652d316d69632d736573732d30310000e80318fcd007c33fc7ed9ab97c8f2725e2876e40ab193e52c23cae3a4b305f6fde8ba280c327"
+  }
+}

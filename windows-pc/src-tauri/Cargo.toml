@@ -1,0 +1,53 @@
+[package]
+name = "lanbeam-hub"
+version = "2.0.0"
+description = "LanBeam Windows PC Hub — zero-internet local-network bridge"
+authors = ["LanBeam"]
+edition = "2021"
+
+[lib]
+name = "lanbeam_hub_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = { version = "0.8", features = ["ws", "json", "query"] }
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+futures-util = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["std", "logging", "ring"] }
+rustls-pemfile = "2"
+rcgen = { version = "0.14", default-features = false, features = ["pem", "crypto", "ring"] }
+sha2 = "0.10"
+hmac = "0.12"
+subtle = "2"
+rand = { version = "0.8", features = ["std", "std_rng"] }
+base64 = "0.22"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+url = "2"
+thiserror = "2"
+tracing = "0.1"
+network-interface = "2"
+socket2 = { version = "0.5", features = ["all"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+png = "0.18"
+hostname = "0.4"
+dirs = "6"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "json"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_Power"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+tempfile = "3"

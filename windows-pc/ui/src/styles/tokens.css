@@ -1,0 +1,69 @@
+:root {
+  /* Deep obsidian-slate canvas & smoked machined glass surfaces (LanBeam v5) */
+  --canvas: #0b0e13;
+  --card: #13171e;
+  --glass: rgba(22, 26, 33, 0.78);
+  --elevated: #1b202a;
+  --recessed: rgba(11, 14, 19, 0.7);
+
+  /* Specular edges & hairline seams */
+  --specular-top: rgba(255, 255, 255, 0.15);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Monochrome pearl & silver-slate ink */
+  --pearl: #f5f7fa;
+  --text-primary: #f5f7fa;
+  --text-on-pearl: #0b0e13;
+  --text-muted: #94a0b2;
+  --pearl-glow: rgba(245, 247, 250, 0.16);
+
+  /* Dual-layer studio lighting blooms */
+  --studio-bloom: rgba(45, 212, 191, 0.14);
+  --studio-bloom-soft: rgba(52, 211, 153, 0.05);
+  --sapphire-wash: rgba(56, 189, 248, 0.06);
+
+  /* Live signal core (emerald-teal LED) */
+  --signal: #34d399;
+  --signal-tint: rgba(52, 211, 153, 0.12);
+  --signal-border: rgba(52, 211, 153, 0.34);
+  --signal-teal: #2dd4bf;
+
+  /* Nearby LAN beacon accent */
+  --beacon-cyan: #38bdf8;
+  --beacon-tint: rgba(56, 189, 248, 0.12);
+  --beacon-border: rgba(56, 189, 248, 0.34);
+
+  /* Quiet warning & soft-coral destructive ghost actions */
+  --warning: #fbbf24;
+  --warning-tint: #2b2314;
+  --warning-border: rgba(251, 191, 36, 0.35);
+  --danger: #f87171;
+  --danger-tint: #2c191c;
+  --danger-border: rgba(248, 113, 113, 0.35);
+
+  /* Soft pearl QR matrix plate */
+  --qr-surface: #f8fafc;
+  --qr-matrix: #0b0e13;
+
+  /* Typography */
+  --font-sans: "Segoe UI Variable Text", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+
+  /* Spacing */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 20px;
+  --space-xxl: 24px;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-dock: 22px;
+  --radius-plate: 24px;
+  --radius-pill: 999px;
+}

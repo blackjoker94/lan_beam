@@ -114,4 +114,52 @@ void main() {
       expect(p.isWithin(root, resolved.partPath), isTrue);
     });
   });
+
+  group('PathSanitizer.sanitizeRelativePath & resolveSafeRelativeTargetPath', () {
+    test('sanitizes valid nested folder paths and neutralizes reserved names', () {
+      expect(
+        PathSanitizer.sanitizeRelativePath('Trip/Day 1/photo.jpg'),
+        equals(['Trip', 'Day 1', 'photo.jpg']),
+      );
+      expect(
+        PathSanitizer.sanitizeRelativePath(r'A\CON\file.txt'),
+        equals(['A', '_CON', 'file.txt']),
+      );
+    });
+
+    test('rejects traversal, absolute paths, drive prefixes, and depth > 16', () {
+      const invalid = [
+        '../escape/a.txt',
+        '/abs/a.txt',
+        r'C:\Windows\a.txt',
+        'a/./b.txt',
+        'a/../b.txt',
+        'bad:name/a.txt',
+        'd1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17.txt',
+      ];
+      for (final raw in invalid) {
+        expect(
+          () => PathSanitizer.sanitizeRelativePath(raw),
+          throwsFormatException,
+          reason: 'Expected FormatException for "$raw"',
+        );
+      }
+    });
+
+    test('preserves subdirectories strictly within downloadRoot with collision suffixing', () {
+      final root = p.normalize(p.absolute('sandbox_folder'));
+      final existing = <String>{
+        p.normalize(p.join(root, 'Trip', 'Day 1', 'photo.jpg')),
+      };
+      final target = PathSanitizer.resolveSafeRelativeTargetPath(
+        downloadRoot: root,
+        rawName: 'photo.jpg',
+        rawRelativePath: 'Trip/Day 1/photo.jpg',
+        existsCheck: existing.contains,
+      );
+      expect(target.fileName, equals('photo (1).jpg'));
+      expect(p.isWithin(root, target.targetPath), isTrue);
+      expect(p.isWithin(root, target.partPath), isTrue);
+    });
+  });
 }

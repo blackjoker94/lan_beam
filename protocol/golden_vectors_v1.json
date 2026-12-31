@@ -637,5 +637,156 @@
     "sampleRate": 16000,
     "pcmHex": "0000e80318fcd007",
     "expectedPacketHex": "4c424d310000000700003e8000070b000870686f6e652d316d69632d736573732d30310000e80318fcd007c33fc7ed9ab97c8f2725e2876e40ab193e52c23cae3a4b305f6fde8ba280c327"
+  },
+  "v21WireEnvelopes": [
+    {
+      "id": "v21-aud-stop",
+      "type": "capture.audio_stop",
+      "ts": 1767022000000,
+      "payload": {
+        "sessionId": "listen-1"
+      }
+    },
+    {
+      "id": "v21-img-ready",
+      "type": "clipboard.image_ready",
+      "ts": 1767022001000,
+      "payload": {
+        "imageId": "img-1",
+        "sha256": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+        "width": 1920,
+        "height": 1080,
+        "sizeBytes": 421888,
+        "autoSync": false
+      }
+    },
+    {
+      "id": "v21-img-pull-req",
+      "type": "clipboard.image_pull_req",
+      "ts": 1767022002000,
+      "payload": {
+        "requestId": "req-img-1"
+      }
+    },
+    {
+      "id": "v21-img-pull-res",
+      "type": "clipboard.image_pull_res",
+      "ts": 1767022002100,
+      "payload": {
+        "requestId": "req-img-1",
+        "empty": true
+      }
+    },
+    {
+      "id": "v21-xfer-resume-req",
+      "type": "transfer.resume_req",
+      "ts": 1767022003000,
+      "payload": {
+        "batchId": "batch-1",
+        "transferId": "tx-1",
+        "fileId": "tx-1",
+        "offsetBytes": 1048576
+      }
+    },
+    {
+      "id": "v21-xfer-resume-ack",
+      "type": "transfer.resume_ack",
+      "ts": 1767022003100,
+      "payload": {
+        "batchId": "batch-1",
+        "transferId": "tx-1",
+        "fileId": "tx-1",
+        "accepted": true,
+        "offsetBytes": 1048576,
+        "downloadTicket": "ticket-resumed-1"
+      }
+    },
+    {
+      "id": "v21-xfer-folder-offer",
+      "type": "transfer.offer",
+      "ts": 1767022003500,
+      "payload": {
+        "batchId": "batch-folder-1",
+        "direction": "upload",
+        "files": [
+          {
+            "transferId": "tx-f1",
+            "fileId": "tx-f1",
+            "fileName": "photo_01.jpg",
+            "relativePath": "Trip/Day 1/photo_01.jpg",
+            "sizeBytes": 2048576,
+            "mimeType": "image/jpeg"
+          }
+        ]
+      }
+    },
+    {
+      "id": "v21-macro-req",
+      "type": "input.macros_req",
+      "ts": 1767022004000,
+      "payload": {}
+    },
+    {
+      "id": "v21-macro-list",
+      "type": "input.macros",
+      "ts": 1767022004100,
+      "payload": {
+        "macros": [
+          {
+            "id": "macro-lock-pc",
+            "label": "Lock PC",
+            "icon": "lock",
+            "accent": "neutral",
+            "actionSummary": "System · Lock"
+          }
+        ]
+      }
+    },
+    {
+      "id": "v21-macro-trig",
+      "type": "input.macro_trigger",
+      "ts": 1767022005000,
+      "payload": {
+        "macroId": "macro-lock-pc"
+      }
+    },
+    {
+      "id": "v21-macro-ack",
+      "type": "input.macro_ack",
+      "ts": 1767022005100,
+      "payload": {
+        "macroId": "macro-lock-pc",
+        "ok": true,
+        "label": "Lock PC",
+        "message": "Executed Lock PC"
+      }
+    }
+  ],
+  "v21AudioFrameVector": {
+    "seq": 42,
+    "flags": 0,
+    "pcmHex": "00010002fffefe01",
+    "expectedFrameHex": "4c4241310000002a0008000000010002fffefe01"
+  },
+  "v21RelativePathCases": {
+    "valid": [
+      {
+        "input": "Trip/Day 1/photo.jpg",
+        "expected": ["Trip", "Day 1", "photo.jpg"]
+      },
+      {
+        "input": "A\\CON\\file.txt",
+        "expected": ["A", "_CON", "file.txt"]
+      }
+    ],
+    "invalid": [
+      "../escape/a.txt",
+      "/abs/a.txt",
+      "C:\\Windows\\a.txt",
+      "a/./b.txt",
+      "a/../b.txt",
+      "bad:name/a.txt",
+      "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17.txt"
+    ]
   }
 }

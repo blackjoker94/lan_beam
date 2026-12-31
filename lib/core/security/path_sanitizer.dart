@@ -148,6 +148,130 @@ abstract final class PathSanitizer {
     );
   }
 
+  /// Sanitizes an untrusted folder-transfer relative path (e.g. `"Trip/Day 1/photo.jpg"`)
+  /// into safe path segments strictly bounded by depth and length.
+  ///
+  /// Mirrors Rust `path_sanitizer::sanitize_relative_path`.
+  static List<String> sanitizeRelativePath(String rawRelPath) {
+    if (rawRelPath.trim().isEmpty) {
+      throw const FormatException('Relative path cannot be empty.');
+    }
+    if (rawRelPath.length > ProtocolConstants.maxTransferRelPathLen) {
+      throw const FormatException('Relative path is too long.');
+    }
+    for (var i = 0; i < rawRelPath.length; i++) {
+      final code = rawRelPath.codeUnitAt(i);
+      if (code <= 0x1F || code == 0x7F || (code >= 0x80 && code <= 0x9F)) {
+        throw const FormatException(
+          'Relative path contains forbidden control characters.',
+        );
+      }
+      if (rawRelPath[i] == ':') {
+        throw const FormatException(
+          'Relative path cannot contain drive prefixes or colons.',
+        );
+      }
+    }
+    if (rawRelPath.startsWith('/') || rawRelPath.startsWith('\\')) {
+      throw const FormatException('Relative path cannot be absolute.');
+    }
+
+    final segments = <String>[];
+    for (final rawSeg in rawRelPath.split(RegExp(r'[/\\]'))) {
+      if (rawSeg.isEmpty) continue;
+      if (rawSeg == '.' || rawSeg == '..') {
+        throw const FormatException(
+          'Path traversal segments are forbidden.',
+        );
+      }
+      segments.add(sanitizeFileName(rawSeg));
+    }
+
+    if (segments.isEmpty) {
+      throw const FormatException('Relative path has no valid segments.');
+    }
+    if (segments.length > ProtocolConstants.maxTransferRelPathDepth) {
+      throw const FormatException(
+        'Relative path exceeds maximum folder nesting depth.',
+      );
+    }
+    return List<String>.unmodifiable(segments);
+  }
+
+  /// Resolves a collision-safe target path and `.lanbeam.part` path strictly
+  /// inside [downloadRoot], preserving sanitized subdirectories when
+  /// [rawRelativePath] is provided.
+  static SafeFileTarget resolveSafeRelativeTargetPath({
+    required String downloadRoot,
+    required String rawName,
+    String? rawRelativePath,
+    bool Function(String path)? existsCheck,
+    p.Context? pathContext,
+  }) {
+    final trimmedRel = rawRelativePath?.trim();
+    if (trimmedRel == null || trimmedRel.isEmpty) {
+      return resolveSafeTargetPath(
+        downloadRoot: downloadRoot,
+        rawName: rawName,
+        existsCheck: existsCheck,
+        pathContext: pathContext,
+      );
+    }
+
+    final ctx = pathContext ?? p.context;
+    final segments = sanitizeRelativePath(trimmedRel);
+    final root = ctx.normalize(ctx.absolute(downloadRoot));
+    final exists =
+        existsCheck ??
+        ((String path) =>
+            File(path).existsSync() || Directory(path).existsSync());
+
+    final dirSegments = segments.sublist(0, segments.length - 1);
+    final leafName = segments.last;
+    final targetDir = dirSegments.isEmpty
+        ? root
+        : ctx.normalize(ctx.joinAll([root, ...dirSegments]));
+
+    if (targetDir != root && !ctx.isWithin(root, targetDir)) {
+      throw const FormatException(
+        'Resolved folder path escapes download root.',
+      );
+    }
+
+    final dotIndex = leafName.lastIndexOf('.');
+    final hasExt = dotIndex > 0 && dotIndex < leafName.length - 1;
+    final stem = hasExt ? leafName.substring(0, dotIndex) : leafName;
+    final ext = hasExt ? leafName.substring(dotIndex) : '';
+
+    for (var attempt = 0; attempt <= maxCollisionAttempts; attempt++) {
+      final candidateName = attempt == 0 ? leafName : '$stem ($attempt)$ext';
+      final candidateTarget = ctx.normalize(ctx.join(targetDir, candidateName));
+      final candidatePart =
+          '$candidateTarget${ProtocolConstants.transferPartSuffix}';
+
+      if (!ctx.isWithin(root, candidateTarget) ||
+          ctx.dirname(candidateTarget) != targetDir ||
+          !ctx.isWithin(root, candidatePart) ||
+          ctx.dirname(candidatePart) != targetDir) {
+        throw const FormatException(
+          'Resolved transfer path escapes download root.',
+        );
+      }
+
+      if (!exists(candidateTarget) && !exists(candidatePart)) {
+        return SafeFileTarget(
+          fileName: candidateName,
+          targetPath: candidateTarget,
+          partPath: candidatePart,
+        );
+      }
+    }
+
+    throw const FormatException(
+      'Too many colliding files with the same name in destination folder.',
+    );
+  }
+
   static String _stripTrailingDotsAndSpaces(String input) {
     var end = input.length;
     while (end > 0) {

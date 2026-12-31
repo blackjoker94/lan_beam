@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use lanbeam_hub_lib::core::network::media_stream_routes::{parse_byte_range, ByteRangeParse};
+use lanbeam_hub_lib::core::protocol::audio_frame::{decode_audio_frame, encode_audio_frame};
 use lanbeam_hub_lib::core::protocol::constants::is_valid_ipv4;
 use lanbeam_hub_lib::core::protocol::discovery_packet::{DiscoveryPacket, DiscoveryPacketType};
 use lanbeam_hub_lib::core::protocol::pairing_qr::PairingQrPayload;
@@ -9,7 +10,7 @@ use lanbeam_hub_lib::core::protocol::udp_mic::UdpMicPacket;
 use lanbeam_hub_lib::core::protocol::wire_envelope::WireEnvelope;
 use lanbeam_hub_lib::core::security::hmac_verifier::{compute_pairing_proof, verify_pairing_proof};
 use lanbeam_hub_lib::core::security::otp_extractor::extract_otp;
-use lanbeam_hub_lib::core::security::path_sanitizer::sanitize_file_name;
+use lanbeam_hub_lib::core::security::path_sanitizer::{sanitize_file_name, sanitize_relative_path};
 use lanbeam_hub_lib::core::security::url_validator::is_valid_http_url;
 use serde_json::Value;
 
@@ -363,4 +364,51 @@ fn phase10_capture_envelopes_and_udp_mic_packet() {
     tampered[last] ^= 0x01;
     let decoded_tampered = UdpMicPacket::decode(&tampered).expect("decode tampered frame");
     assert!(!decoded_tampered.verify_mac(auth_token));
+}
+
+#[test]
+fn v21_envelopes_audio_frame_and_relative_paths_match_golden_vectors() {
+    let vectors = load_vectors();
+    for item in vectors["v21WireEnvelopes"].as_array().unwrap() {
+        let raw = serde_json::to_string(item).unwrap();
+        let decoded = WireEnvelope::decode(&raw).expect("decode v21 envelope");
+        let re_encoded = decoded.encode().expect("encode v21 envelope");
+        assert_eq!(WireEnvelope::decode(&re_encoded).unwrap(), decoded);
+    }
+
+    let af = &vectors["v21AudioFrameVector"];
+    let seq = af["seq"].as_u64().unwrap() as u32;
+    let flags = af["flags"].as_u64().unwrap() as u16;
+    let pcm = hex::decode(af["pcmHex"].as_str().unwrap()).unwrap();
+    let expected_hex = af["expectedFrameHex"].as_str().unwrap();
+
+    let encoded = encode_audio_frame(seq, flags, &pcm).expect("encode LBA1 frame");
+    assert_eq!(hex::encode(&encoded), expected_hex);
+    let decoded = decode_audio_frame(&encoded).expect("decode LBA1 frame");
+    assert_eq!(decoded.seq, seq);
+    assert_eq!(decoded.flags, flags);
+    assert_eq!(decoded.pcm_le, pcm);
+
+    let rel = &vectors["v21RelativePathCases"];
+    for entry in rel["valid"].as_array().unwrap() {
+        let input = entry["input"].as_str().unwrap();
+        let expected: Vec<String> = entry["expected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            sanitize_relative_path(input).expect("valid relative path"),
+            expected,
+            "input={input:?}"
+        );
+    }
+    for bad in rel["invalid"].as_array().unwrap() {
+        let input = bad.as_str().unwrap();
+        assert!(
+            sanitize_relative_path(input).is_err(),
+            "expected invalid relative path: {input:?}"
+        );
+    }
 }

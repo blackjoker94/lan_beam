@@ -50,6 +50,11 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     "capture.screen.v1",
     "capture.mic.v1",
     "capture.cam.v1",
+    "audio.listen.v1",
+    "clipboard.image.v1",
+    "transfer.resume.v1",
+    "transfer.folder.v1",
+    "input.macros.v1",
 ];
 
 // HTTP Headers (lowercase)
@@ -74,6 +79,10 @@ pub const ROUTE_CAPTURE_SCREENSHOT: &str = "/api/v1/capture/screenshot";
 pub const ROUTE_CAPTURE_PEEK: &str = "/api/v1/capture/peek";
 pub const ROUTE_CAPTURE_CAM_FRAME: &str = "/api/v1/capture/cam/frame";
 pub const ROUTE_CAPTURE_MIC_CHUNK: &str = "/api/v1/capture/mic/chunk";
+pub const ROUTE_AUDIO_LISTEN: &str = "/api/v1/audio/listen";
+pub const ROUTE_CLIPBOARD_IMAGE: &str = "/api/v1/clipboard/image";
+pub const ROUTE_CLIPBOARD_IMAGE_CURRENT: &str = "/api/v1/clipboard/image/current";
+pub const ROUTE_CLIPBOARD_IMAGE_PATTERN: &str = "/api/v1/clipboard/image/{image_id}";
 
 // WebSocket Control Event Types
 pub const EVENT_SESSION_HELLO: &str = "session.hello";
@@ -173,6 +182,29 @@ pub const EVENT_CAPTURE_MIC_READY: &str = "capture.mic_ready";
 pub const EVENT_CAPTURE_MIC_STOP: &str = "capture.mic_stop";
 pub const EVENT_CAPTURE_CAM_STOP: &str = "capture.cam_stop";
 pub const EVENT_CAPTURE_STATE: &str = "capture.state";
+
+// v2.1: Private Listening, Image Clipboard, Resumable/Folder Transfer & Macro Deck
+pub const AUDIO_LISTEN_SAMPLE_RATE_HZ: u32 = 48_000;
+pub const AUDIO_LISTEN_CHANNELS: u16 = 2;
+pub const AUDIO_LISTEN_BITS_PER_SAMPLE: u16 = 16;
+pub const MAX_AUDIO_FRAME_PCM_BYTES: usize = 15_360;
+pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_CLIPBOARD_IMAGE_CACHE: usize = 10;
+pub const MAX_TRANSFER_REL_PATH_LEN: usize = 512;
+pub const MAX_TRANSFER_REL_PATH_DEPTH: usize = 16;
+pub const MAX_CUSTOM_MACROS: usize = 24;
+pub const MAX_MACRO_LABEL_LEN: usize = 32;
+
+pub const EVENT_CAPTURE_AUDIO_STOP: &str = "capture.audio_stop";
+pub const EVENT_CLIPBOARD_IMAGE_READY: &str = "clipboard.image_ready";
+pub const EVENT_CLIPBOARD_IMAGE_PULL_REQ: &str = "clipboard.image_pull_req";
+pub const EVENT_CLIPBOARD_IMAGE_PULL_RES: &str = "clipboard.image_pull_res";
+pub const EVENT_TRANSFER_RESUME_REQ: &str = "transfer.resume_req";
+pub const EVENT_TRANSFER_RESUME_ACK: &str = "transfer.resume_ack";
+pub const EVENT_INPUT_MACROS_REQ: &str = "input.macros_req";
+pub const EVENT_INPUT_MACROS: &str = "input.macros";
+pub const EVENT_INPUT_MACRO_TRIGGER: &str = "input.macro_trigger";
+pub const EVENT_INPUT_MACRO_ACK: &str = "input.macro_ack";
 
 /// Strict 64-character lowercase hexadecimal SHA-256 fingerprint validation.
 pub fn is_valid_sha256_hex(value: &str) -> bool {

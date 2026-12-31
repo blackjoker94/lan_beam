@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::core::error::{AppError, AppResult};
-use crate::core::protocol::constants::{MAX_BROWSE_REL_PATH_LEN, TRANSFER_PART_SUFFIX};
+use crate::core::protocol::constants::{
+    MAX_BROWSE_REL_PATH_LEN, MAX_TRANSFER_REL_PATH_DEPTH, MAX_TRANSFER_REL_PATH_LEN,
+    TRANSFER_PART_SUFFIX,
+};
 
 /// Maximum sanitized filename length in Unicode scalar values (matches Dart).
 pub const MAX_FILE_NAME_LENGTH: usize = 180;
@@ -129,6 +132,162 @@ where
     Err(AppError::Validation(
         "Too many colliding files with the same name in download folder.".into(),
     ))
+}
+
+/// Sanitizes an untrusted folder-transfer relative path (e.g. `"Trip/Day 1/photo.jpg"`)
+/// into safe path segments strictly bounded by depth and length.
+///
+/// Mirrors `PathSanitizer.sanitizeRelativePath` in Dart:
+/// - rejects empty/whitespace strings, length > `MAX_TRANSFER_REL_PATH_LEN`
+/// - rejects C0/DEL/C1 control chars, `:`, leading `/` or `\`
+/// - rejects `.` and `..` traversal segments
+/// - sanitizes every segment via `sanitize_file_name`
+/// - requires `1..=MAX_TRANSFER_REL_PATH_DEPTH` segments
+pub fn sanitize_relative_path(raw_rel_path: &str) -> AppResult<Vec<String>> {
+    if raw_rel_path.trim().is_empty() {
+        return Err(AppError::Validation(
+            "Relative path cannot be empty.".into(),
+        ));
+    }
+    if raw_rel_path.len() > MAX_TRANSFER_REL_PATH_LEN {
+        return Err(AppError::Validation("Relative path is too long.".into()));
+    }
+    for ch in raw_rel_path.chars() {
+        let code = ch as u32;
+        if code <= 0x1F || code == 0x7F || (0x80..=0x9F).contains(&code) {
+            return Err(AppError::Validation(
+                "Relative path contains forbidden control characters.".into(),
+            ));
+        }
+        if ch == ':' {
+            return Err(AppError::Validation(
+                "Relative path cannot contain drive prefixes or colons.".into(),
+            ));
+        }
+    }
+    if raw_rel_path.starts_with('/') || raw_rel_path.starts_with('\\') {
+        return Err(AppError::Validation(
+            "Relative path cannot be absolute.".into(),
+        ));
+    }
+
+    let mut segments = Vec::new();
+    for raw_seg in raw_rel_path.split(['/', '\\']) {
+        if raw_seg.is_empty() {
+            continue;
+        }
+        if raw_seg == "." || raw_seg == ".." {
+            return Err(AppError::Validation(
+                "Path traversal segments are forbidden.".into(),
+            ));
+        }
+        let clean = sanitize_file_name(raw_seg)?;
+        segments.push(clean);
+    }
+
+    if segments.is_empty() {
+        return Err(AppError::Validation(
+            "Relative path has no valid segments.".into(),
+        ));
+    }
+    if segments.len() > MAX_TRANSFER_REL_PATH_DEPTH {
+        return Err(AppError::Validation(
+            "Relative path exceeds maximum folder nesting depth.".into(),
+        ));
+    }
+    Ok(segments)
+}
+
+/// Resolves a collision-safe target path and `.lanbeam.part` path strictly inside
+/// `download_root`, preserving sanitized subdirectories when `raw_rel_path` is provided.
+pub fn resolve_safe_relative_target_path_with<F>(
+    download_root: &Path,
+    raw_rel_path: Option<&str>,
+    raw_file_name: &str,
+    mut exists_check: F,
+) -> AppResult<SafeFileTarget>
+where
+    F: FnMut(&Path) -> bool,
+{
+    let Some(rel) = raw_rel_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return resolve_safe_target_path_with(download_root, raw_file_name, exists_check);
+    };
+
+    let segments = sanitize_relative_path(rel)?;
+    let root = normalize_root(download_root)?;
+
+    let (dir_segments, leaf_name) = match segments.split_last() {
+        Some((last, rest)) => (rest, last.as_str()),
+        None => {
+            return Err(AppError::Validation(
+                "Relative path has no leaf file name.".into(),
+            ))
+        }
+    };
+
+    let mut target_dir = root.clone();
+    for seg in dir_segments {
+        target_dir.push(seg);
+        if let Ok(sym_meta) = std::fs::symlink_metadata(&target_dir) {
+            if sym_meta.file_type().is_symlink() {
+                return Err(AppError::Auth(
+                    "Symlink directories cannot be traversed during folder transfer.".into(),
+                ));
+            }
+        }
+    }
+
+    if !target_dir.starts_with(&root) {
+        return Err(AppError::Validation(
+            "Resolved folder path escapes download root.".into(),
+        ));
+    }
+
+    let (stem, ext) = split_stem_and_ext(leaf_name);
+    for attempt in 0..=MAX_COLLISION_ATTEMPTS {
+        let candidate_name = if attempt == 0 {
+            leaf_name.to_string()
+        } else {
+            format!("{stem} ({attempt}){ext}")
+        };
+        let target_path = target_dir.join(&candidate_name);
+        let part_name = format!("{candidate_name}{TRANSFER_PART_SUFFIX}");
+        let part_path = target_dir.join(&part_name);
+
+        if target_path.parent() != Some(target_dir.as_path())
+            || part_path.parent() != Some(target_dir.as_path())
+            || !target_path.starts_with(&root)
+            || !part_path.starts_with(&root)
+        {
+            return Err(AppError::Validation(
+                "Resolved transfer path escapes download root.".into(),
+            ));
+        }
+
+        if !exists_check(&target_path) && !exists_check(&part_path) {
+            return Ok(SafeFileTarget {
+                file_name: candidate_name,
+                target_path,
+                part_path,
+            });
+        }
+    }
+
+    Err(AppError::Validation(
+        "Too many colliding files with the same name in destination folder.".into(),
+    ))
+}
+
+/// Resolves a collision-safe target path strictly inside `download_root` with optional
+/// preserved subdirectory tree.
+pub fn resolve_safe_relative_target_path(
+    download_root: &Path,
+    raw_rel_path: Option<&str>,
+    raw_file_name: &str,
+) -> AppResult<SafeFileTarget> {
+    resolve_safe_relative_target_path_with(download_root, raw_rel_path, raw_file_name, |p| {
+        p.exists()
+    })
 }
 
 /// Resolves a collision-safe final path and `.lanbeam.part` path strictly

@@ -85,6 +85,11 @@ abstract final class ProtocolConstants {
     'capture.screen.v1',
     'capture.mic.v1',
     'capture.cam.v1',
+    'audio.listen.v1',
+    'clipboard.image.v1',
+    'transfer.resume.v1',
+    'transfer.folder.v1',
+    'input.macros.v1',
   ];
 
   // HTTP Headers (lowercase for shelf/dart:io lookup consistency)
@@ -108,6 +113,11 @@ abstract final class ProtocolConstants {
   static const String routeCapturePeek = '/api/v1/capture/peek';
   static const String routeCaptureCamFrame = '/api/v1/capture/cam/frame';
   static const String routeCaptureMicChunk = '/api/v1/capture/mic/chunk';
+  static const String routeAudioListen = '/api/v1/audio/listen';
+  static const String routeClipboardImage = '/api/v1/clipboard/image';
+  static const String routeClipboardImageCurrent =
+      '/api/v1/clipboard/image/current';
+  static const String routeClipboardImagePrefix = '/api/v1/clipboard/image/';
 
   // WebSocket Control Event Types
   static const String eventSessionHello = 'session.hello';
@@ -179,6 +189,29 @@ abstract final class ProtocolConstants {
   static const String eventCaptureMicStop = 'capture.mic_stop';
   static const String eventCaptureCamStop = 'capture.cam_stop';
   static const String eventCaptureState = 'capture.state';
+
+  // v2.1: Private Listening, Image Clipboard, Resumable/Folder Transfer & Macro Deck
+  static const int audioListenSampleRateHz = 48000;
+  static const int audioListenChannels = 2;
+  static const int audioListenBitsPerSample = 16;
+  static const int maxAudioFramePcmBytes = 15360;
+  static const int maxClipboardImageBytes = 10 * 1024 * 1024;
+  static const int maxClipboardImageCache = 10;
+  static const int maxTransferRelPathLen = 512;
+  static const int maxTransferRelPathDepth = 16;
+  static const int maxCustomMacros = 24;
+  static const int maxMacroLabelLen = 32;
+
+  static const String eventCaptureAudioStop = 'capture.audio_stop';
+  static const String eventClipboardImageReady = 'clipboard.image_ready';
+  static const String eventClipboardImagePullReq = 'clipboard.image_pull_req';
+  static const String eventClipboardImagePullRes = 'clipboard.image_pull_res';
+  static const String eventTransferResumeReq = 'transfer.resume_req';
+  static const String eventTransferResumeAck = 'transfer.resume_ack';
+  static const String eventInputMacrosReq = 'input.macros_req';
+  static const String eventInputMacros = 'input.macros';
+  static const String eventInputMacroTrigger = 'input.macro_trigger';
+  static const String eventInputMacroAck = 'input.macro_ack';
 
   /// Strict 64-character lowercase hexadecimal SHA-256 fingerprint pattern.
   static final RegExp sha256HexRegex = RegExp(r'^[0-9a-f]{64}$');

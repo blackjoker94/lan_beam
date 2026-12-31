@@ -466,7 +466,7 @@ sequenceDiagram
 
 ---
 
-## 9. Verified Stitch v5 Screen Blueprint Directory (`v1.0` → `v2.0`)
+## 9. Verified Stitch v5 Screen Blueprint Directory (`v1.0` → `v2.1`)
 
 All 10 screens share the **v5 Flagship Optical Glass & Live Signal Studio** design system (`#0B0E13` canvas, dual emerald-teal + sapphire studio lighting, radial micro-dot matrix, frosted smoked glass with top specular rims, pearl-white `#F5F7FA` primary CTAs, luminous `#34D399` live signal LEDs, zero left sidebar, dead-center hub orbs) inside Stitch project **LanBeam** (`https://stitch.google.com/projects/2749999077328415221`):
 
@@ -482,3 +482,11 @@ All 10 screens share the **v5 Flagship Optical Glass & Live Signal Studio** desi
 | **`v1.2–v1.3` · Phases 6–7** | Windows (Rust + Tauri v2) | System HUD, Audio Switcher, WoL & Smart Continuity (OTP) | `1440×900` | `node_4229042290316704004` |
 | **`v1.5–v2.0` · Phases 9–10** | Android (Flutter) | Zero-Copy Movie Browser (`HTTP 206`), Screen Peek & LAN Cam | `390×844` | `node_8684097936684353055` |
 | **`v1.4–v2.0` · Phases 8–10** | Windows (Rust + Tauri v2) | PC↔PC Mesh, Auto-Backup & Live Session Console | `1440×900` | `node_5128952376755477010` |
+| **`v2.1` · Features 1.1/1.4/1.5/2.6** | Windows (Rust + Tauri v2) | Windows Studio v2.1 (Private Listening, Image Clipboard, Folder/Resume, Macro Deck) | `1440×900` | `node_9165731628876716410` |
+| **`v2.1` · Features 1.1/1.4/1.5/2.6** | Android (Flutter) | Android Companion v2.1 (Private Listening, Image Clipboard, Folder/Resume, Macro Deck) | `390×844` | `node_8198737101661932972` |
+
+### `v2.1` Summary
+- **1.1 Private Listening (`PC Audio → Phone`)**: WASAPI Loopback → framed `LBA1` stereo 16-bit LE PCM (`48 kHz`) over pinned TLS 1.3 (`GET /api/v1/audio/listen`) → Android `AudioTrack` with bounded drop-oldest queue.
+- **1.4 Image & Screenshot Clipboard Sync**: Memory-only lossless PNG sync (`POST /api/v1/clipboard/image`, `GET /api/v1/clipboard/image/current`, `GET /api/v1/clipboard/image/{imageId}`) with Win32 `CF_DIB`/`"PNG"` clipboard support and Android `LanBeamClipboardFileProvider`.
+- **1.5 Resumable Transfers & Whole-Folder Drop**: Preserved sanitized `relativePath` directory trees, byte-offset resume (`?offset=<N>` uploads / RFC 9110 `Range: bytes=<N>-` `206` downloads), and immediate `.lanbeam.part` cleanup on explicit `Cancel`.
+- **2.6 Custom Macro Deck**: PC-owned, DPAPI-persisted customizable tiles (`KeyChord`, whitelisted `.exe`/`.lnk` `LaunchApp`, `http`/`https` `OpenUrl`, `SystemAction`) synced read-only to Android (`input.macros`, no raw paths) and triggered strictly by ID (`input.macro_trigger`).

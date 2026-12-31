@@ -1,10 +1,10 @@
-﻿# LanBeam `v2.0.0`
+﻿# LanBeam `v2.1.0`
 
 **100% offline local-network bridge** connecting a **Windows PC Hub** (`windows-pc/` — Rust + Tauri v2) and an **Android Companion** (`lib/` + `android/` — Flutter / Dart) over the shared **`lanbeam/1`** wire protocol. No internet, no cloud relay, no user accounts, and no USB cables required.
 
 ---
 
-## Features (`v1.0` → `v2.0`)
+## Features (`v1.0` → `v2.1`)
 
 | Version | Phase | Capabilities |
 | :- | :- | :--- |
@@ -18,6 +18,7 @@
 | **`v1.4`** | **8** | **PC ↔ PC Mesh & Auto-Backup Rules** — Direct Rust PC-to-PC TLS 1.3 mesh, watched Beam Folder sync, and incremental SHA-256 `DCIM/Screenshots` backups. |
 | **`v1.5`** | **9** | **Zero-Copy File Browser & `HTTP 206`** — Browse pinned PC folders and scrub full-quality media directly via authenticated RFC 9110 Range requests and a localhost-only proxy. |
 | **`v2.0`** | **10** | **Screen Peek, Screenshot Grab & LAN Mic/Cam** — Multi-monitor Win32 GDI PNG screenshots & live multipart Peek, authenticated binary `UDP :45823` / HTTPS LAN Mic (monitor OFF by default), and Camera2 JPEG LAN Cam with localhost-only OBS/VLC MJPEG output. |
+| **`v2.1`** | **11** | **Private Listening, Image Clipboard, Resumable Folders & Macro Deck** — `LBA1` WASAPI loopback PC Audio → Phone (`GET /api/v1/audio/listen`), memory-only lossless PNG image clipboard sync (`CF_DIB`/`PNG` + Android `FileProvider`), preserved `relativePath` whole-folder drops with `?offset=` / HTTP `Range` `206` resume, and PC-owned DPAPI Custom Macro Deck tiles synced read-only to Android. |
 
 ---
 

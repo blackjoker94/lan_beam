@@ -1,6 +1,6 @@
 [package]
 name = "lanbeam-hub"
-version = "2.0.0"
+version = "2.2.0"
 description = "LanBeam Windows PC Hub — zero-internet local-network bridge"
 authors = ["LanBeam"]
 edition = "2021"

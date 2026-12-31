@@ -1,7 +1,7 @@
 name: lan_beam
 description: "Zero-internet multi-PC to Android local-network bridge."
 publish_to: 'none'
-version: 2.0.0+10
+version: 2.2.0+12
 
 environment:
   sdk: ^3.13.0

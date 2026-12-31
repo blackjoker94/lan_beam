@@ -395,7 +395,7 @@ export class HubView {
     logo.appendChild(buildLogoSvg());
     brand.appendChild(logo);
     brand.appendChild(el("span", "brand-name", "LanBeam"));
-    brand.appendChild(buildStatusPill("v1.0", "muted", { dot: false, mono: true }));
+    brand.appendChild(buildStatusPill("v2.2", "muted", { dot: false, mono: true }));
     topBar.appendChild(brand);
 
     const hostWrap = el("div", "host-chip");

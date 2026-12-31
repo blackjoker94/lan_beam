@@ -67,6 +67,7 @@ import {
   selectActiveTarget,
   sendFilePaths,
   sendUrl,
+  setAutostartEnabled,
   setAutoSync,
   showTransferInFolder,
   stopLanCam,
@@ -132,6 +133,17 @@ async function bootstrap(): Promise<void> {
       void selectActiveTarget(deviceId).catch((err) => {
         view.showToast(formatIpcError(err), true);
       });
+    },
+    onToggleAutostart: (enabled: boolean) => {
+      void setAutostartEnabled(enabled)
+        .then((actual) => {
+          view.showToast(
+            actual
+              ? "Auto-Start enabled (launches minimized to tray)."
+              : "Auto-Start disabled.",
+          );
+        })
+        .catch((err) => view.showToast(formatIpcError(err), true));
     },
     onQuit: () => {
       void quitApp().catch((err) => {

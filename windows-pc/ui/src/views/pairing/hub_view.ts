@@ -14,6 +14,7 @@ export interface HubViewCallbacks {
   onScanLan: () => void;
   onUnpairDevice: (deviceId: string) => void;
   onSelectActiveTarget: (deviceId: string) => void;
+  onToggleAutostart: (enabled: boolean) => void;
   onQuit: () => void;
   onUpcomingMode: (label: string) => void;
   onRetry: () => void;
@@ -354,6 +355,9 @@ export class HubView {
   private readonly topExtraIp: HTMLSpanElement;
   private readonly topStatusSlot: HTMLDivElement;
   private readonly stageHost: HTMLElement;
+  private readonly autostartBtn: HTMLButtonElement;
+  private readonly autostartDot: HTMLSpanElement;
+  private readonly autostartLabel: HTMLSpanElement;
 
   private snapshot: HubSnapshot | null = null;
   private showPairingPlate = true;
@@ -417,6 +421,18 @@ export class HubView {
 
     const dockLeft = el("div", "dock-group");
     dockLeft.appendChild(buildStatusPill("In System Tray", "success"));
+    this.autostartBtn = el("button", "status-pill muted autostart-toggle") as HTMLButtonElement;
+    this.autostartBtn.type = "button";
+    this.autostartBtn.title = "Launch LanBeam minimized to tray on Windows sign-in";
+    this.autostartDot = el("span", "status-dot");
+    this.autostartLabel = el("span", undefined, "Auto-Start: Off");
+    this.autostartBtn.appendChild(this.autostartDot);
+    this.autostartBtn.appendChild(this.autostartLabel);
+    this.autostartBtn.addEventListener("click", () => {
+      const next = !(this.snapshot?.autostartEnabled ?? false);
+      this.cb.onToggleAutostart(next);
+    });
+    dockLeft.appendChild(this.autostartBtn);
     const quitBtn = el("button", "btn btn-ghost-danger") as HTMLButtonElement;
     quitBtn.type = "button";
     quitBtn.appendChild(buildPowerIconSvg());
@@ -589,6 +605,13 @@ export class HubView {
   }
 
   private renderTopBar(): void {
+    const autostartOn = this.snapshot?.autostartEnabled ?? false;
+    this.autostartBtn.className = `status-pill ${autostartOn ? "success" : "muted"} autostart-toggle`;
+    this.autostartBtn.setAttribute("aria-pressed", String(autostartOn));
+    this.autostartLabel.textContent = autostartOn
+      ? "Auto-Start: On · Minimized"
+      : "Auto-Start: Off";
+
     const info = this.snapshot?.localInfo;
     if (!info) {
       this.topHostChip.textContent = "Initializing LanBeam…";

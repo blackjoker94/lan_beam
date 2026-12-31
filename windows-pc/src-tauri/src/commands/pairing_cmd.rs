@@ -1,7 +1,7 @@
 use tauri::{AppHandle, State};
 
 use crate::core::error::AppResult;
-use crate::core::platform::tray_window::graceful_quit;
+use crate::core::platform::tray_window::{graceful_quit, sync_autostart_menu_checked};
 use crate::domain::entities::{HubSnapshot, PairingSessionView};
 use crate::state::AppState;
 
@@ -34,6 +34,17 @@ pub async fn unpair_device(state: State<'_, AppState>, device_id: String) -> App
 #[tauri::command]
 pub fn select_active_target(state: State<'_, AppState>, device_id: String) -> AppResult<()> {
     state.hub.select_active_target(&device_id)
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> AppResult<bool> {
+    let actual = state.hub.set_autostart_enabled(enabled)?;
+    sync_autostart_menu_checked(&app, actual);
+    Ok(actual)
 }
 
 #[tauri::command]

@@ -1,4 +1,6 @@
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use std::sync::{Arc, Mutex};
+
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Window, WindowEvent};
 
@@ -7,17 +9,62 @@ use crate::state::AppState;
 pub const TRAY_ID: &str = "lanbeam-tray";
 const MENU_OPEN: &str = "open";
 const MENU_NEW_CODE: &str = "new_code";
+const MENU_AUTOSTART: &str = "autostart";
 const MENU_QUIT: &str = "quit";
+
+#[derive(Clone, Default)]
+pub struct TrayMenuState {
+    autostart_item: Arc<Mutex<Option<CheckMenuItem<tauri::Wry>>>>,
+}
+
+/// Synchronizes the system tray `Start with Windows (Minimized)` checkmark
+/// when toggled from the WebView2 UI.
+pub fn sync_autostart_menu_checked(app: &AppHandle, enabled: bool) {
+    if let Some(menu_state) = app.try_state::<TrayMenuState>() {
+        if let Ok(guard) = menu_state.autostart_item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let _ = item.set_checked(enabled);
+            }
+        }
+    }
+}
 
 /// Configures the native Windows system tray icon and context menu.
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let initial_autostart = app
+        .try_state::<AppState>()
+        .map(|s| s.hub.is_autostart_enabled())
+        .unwrap_or(false);
+
     let open_item = MenuItem::with_id(app, MENU_OPEN, "Open LanBeam", true, None::<&str>)?;
     let new_code_item =
         MenuItem::with_id(app, MENU_NEW_CODE, "New Pairing Code", true, None::<&str>)?;
+    let autostart_item = CheckMenuItem::with_id(
+        app,
+        MENU_AUTOSTART,
+        "Start with Windows (Minimized)",
+        true,
+        initial_autostart,
+        None::<&str>,
+    )?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit LanBeam", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&open_item, &new_code_item, &separator, &quit_item])?;
+    let menu_state = TrayMenuState {
+        autostart_item: Arc::new(Mutex::new(Some(autostart_item.clone()))),
+    };
+    app.manage(menu_state);
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &new_code_item,
+            &autostart_item,
+            &separator,
+            &quit_item,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("LanBeam — Local Mesh Hub")
@@ -33,6 +80,16 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                         let _ = state.hub.open_pairing_session().await;
                     }
                 });
+            }
+            MENU_AUTOSTART => {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let current = state.hub.is_autostart_enabled();
+                    let next = !current;
+                    match state.hub.set_autostart_enabled(next) {
+                        Ok(actual) => sync_autostart_menu_checked(app_handle, actual),
+                        Err(_) => sync_autostart_menu_checked(app_handle, current),
+                    }
+                }
             }
             MENU_QUIT => {
                 let handle = app_handle.clone();

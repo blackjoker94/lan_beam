@@ -73,6 +73,7 @@ export interface HubSnapshot {
   discoveredPeers: DiscoveredPeer[];
   activeTargetDeviceId: string | null;
   lastError: string | null;
+  autostartEnabled: boolean;
 }
 
 export interface IpcError {
@@ -111,6 +112,10 @@ export async function unpairDevice(deviceId: string): Promise<void> {
 
 export async function selectActiveTarget(deviceId: string): Promise<void> {
   return invoke<void>("select_active_target", { deviceId });
+}
+
+export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("set_autostart_enabled", { enabled });
 }
 
 export async function quitApp(): Promise<void> {

@@ -19,6 +19,7 @@ use crate::core::network::wol::UdpWolService;
 use crate::core::platform::audio_endpoints_win::WindowsAudioOutputService;
 use crate::core::platform::audio_loopback_win::WindowsWasapiLoopbackService;
 use crate::core::platform::audio_render_win::WindowsWasapiMicSink;
+use crate::core::platform::autostart_win::{AutostartService, WindowsRegistryAutostartService};
 use crate::core::platform::clipboard_win::{ClipboardProvider, UrlLauncher};
 use crate::core::platform::file_transfer_win::WindowsFileTransferPlatform;
 use crate::core::platform::input_send_win::WindowsInputControlService;
@@ -62,6 +63,7 @@ struct RuntimeState {
     connected_clients: HashSet<String>,
     discovered_peers: Vec<DiscoveredPeerRecord>,
     last_error: Option<String>,
+    autostart_enabled: bool,
 }
 
 struct HubCallbacks {
@@ -627,6 +629,7 @@ impl ServerCallbacks for HubCallbacks {
 pub struct HubService {
     store: Arc<dyn CredentialStore>,
     nic_enumerator: Arc<dyn NicEnumerator>,
+    autostart: Arc<dyn AutostartService>,
     discovery: Arc<UdpDiscoveryService>,
     clipboard: Arc<ClipboardService>,
     transfer: Arc<TransferService>,
@@ -651,7 +654,27 @@ impl HubService {
         clipboard_provider: Arc<dyn ClipboardProvider>,
         cancel_token: CancellationToken,
     ) -> Self {
-        let (snapshot_tx, snapshot_rx) = watch::channel(HubSnapshot::default());
+        Self::with_autostart(
+            store,
+            nic_enumerator,
+            clipboard_provider,
+            Arc::new(WindowsRegistryAutostartService::new()),
+            cancel_token,
+        )
+    }
+
+    pub fn with_autostart(
+        store: Arc<dyn CredentialStore>,
+        nic_enumerator: Arc<dyn NicEnumerator>,
+        clipboard_provider: Arc<dyn ClipboardProvider>,
+        autostart: Arc<dyn AutostartService>,
+        cancel_token: CancellationToken,
+    ) -> Self {
+        let autostart_enabled = autostart.is_enabled();
+        let (snapshot_tx, snapshot_rx) = watch::channel(HubSnapshot {
+            autostart_enabled,
+            ..HubSnapshot::default()
+        });
         let discovery = Arc::new(UdpDiscoveryService::with_default_port(Arc::clone(
             &nic_enumerator,
         )));
@@ -662,6 +685,7 @@ impl HubService {
             connected_clients: HashSet::new(),
             discovered_peers: Vec::new(),
             last_error: None,
+            autostart_enabled,
         }));
         let server = Arc::new(RwLock::new(None));
         let clipboard_ref = Arc::new(StdMutex::new(None));
@@ -751,6 +775,7 @@ impl HubService {
         Self {
             store,
             nic_enumerator,
+            autostart,
             discovery,
             clipboard,
             transfer,
@@ -815,6 +840,27 @@ impl HubService {
 
     pub fn snapshot(&self) -> HubSnapshot {
         self.snapshot_rx.borrow().clone()
+    }
+
+    pub fn is_autostart_enabled(&self) -> bool {
+        self.runtime
+            .lock()
+            .map(|g| g.autostart_enabled)
+            .unwrap_or_else(|_| self.autostart.is_enabled())
+    }
+
+    pub fn set_autostart_enabled(&self, enabled: bool) -> AppResult<bool> {
+        let actual = self.autostart.set_enabled(enabled)?;
+        let snapshot = {
+            let mut guard = self
+                .runtime
+                .lock()
+                .map_err(|_| AppError::Internal("Hub state lock poisoned.".to_string()))?;
+            guard.autostart_enabled = actual;
+            build_snapshot(&guard, Some(self.mesh.pool().as_ref()))
+        };
+        let _ = self.snapshot_tx.send(snapshot);
+        Ok(actual)
     }
 
     pub async fn start(&self) -> AppResult<HubSnapshot> {
@@ -1166,6 +1212,7 @@ fn build_snapshot(state: &RuntimeState, mesh_pool: Option<&MeshClientPool>) -> H
         discovered_peers,
         active_target_device_id: active_target,
         last_error: state.last_error.clone(),
+        autostart_enabled: state.autostart_enabled,
     }
 }
 

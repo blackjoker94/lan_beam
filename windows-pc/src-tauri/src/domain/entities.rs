@@ -166,6 +166,8 @@ pub struct HubSnapshot {
     pub discovered_peers: Vec<DiscoveredPeer>,
     pub active_target_device_id: Option<String>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub autostart_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

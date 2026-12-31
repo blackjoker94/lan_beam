@@ -11,8 +11,11 @@ use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
 use crate::core::network::nic_enumerator::SystemNicEnumerator;
+use crate::core::platform::autostart_win::is_minimized_launch_arg;
 use crate::core::platform::clipboard_win::{TauriUrlLauncher, WindowsClipboardProvider};
-use crate::core::platform::tray_window::{handle_window_close_requested, setup_tray};
+use crate::core::platform::tray_window::{
+    handle_window_close_requested, setup_tray, show_main_window,
+};
 use crate::core::security::cert_service::install_crypto_provider;
 use crate::core::security::credential_store::DpapiCredentialStore;
 use crate::domain::services::HubService;
@@ -86,6 +89,7 @@ pub fn run() {
             commands::pairing_cmd::refresh_discovery,
             commands::pairing_cmd::unpair_device,
             commands::pairing_cmd::select_active_target,
+            commands::pairing_cmd::set_autostart_enabled,
             commands::pairing_cmd::quit_app,
             commands::clipboard_cmd::get_clipboard_snapshot,
             commands::clipboard_cmd::read_local_clipboard,
@@ -159,6 +163,9 @@ pub fn run() {
         ])
         .setup(|app| {
             setup_tray(app.handle())?;
+            if !is_minimized_launch_arg(std::env::args()) {
+                show_main_window(app.handle());
+            }
 
             let handle = app.handle().clone();
             let state = app.state::<AppState>().inner().clone();

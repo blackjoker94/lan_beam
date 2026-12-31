@@ -1,6 +1,7 @@
 pub mod audio_endpoints_win;
 pub mod audio_loopback_win;
 pub mod audio_render_win;
+pub mod autostart_win;
 pub mod clipboard_win;
 pub mod file_transfer_win;
 pub mod input_send_win;

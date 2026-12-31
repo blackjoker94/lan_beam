@@ -206,6 +206,8 @@ Future<void> configureDependencies() async {
       urlLauncher: getIt<ExternalUrlLauncherService>(),
       shareIntentService: getIt<ShareIntentService>(),
       autoSyncPrefs: getIt<AutoSyncPrefsDataSource>(),
+      connectionProvider: getIt<PeerConnectionProvider>(),
+      certificateService: getIt<CertificateService>(),
     ),
   );
 

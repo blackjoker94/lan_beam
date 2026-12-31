@@ -1,15 +1,23 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
+import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
+
+import 'dart:convert';
+import 'dart:io';
 
 import '../../../../core/error/api_result.dart';
 import '../../../../core/error/failures.dart';
+import '../../../../core/network/peer_connection_provider.dart';
 import '../../../../core/network/peer_message_transport.dart';
 import '../../../../core/platform/external_url_launcher_service.dart';
 import '../../../../core/platform/share_intent_service.dart';
 import '../../../../core/platform/system_clipboard_service.dart';
 import '../../../../core/protocol/protocol_constants.dart';
 import '../../../../core/protocol/wire_envelope.dart';
+import '../../../../core/security/certificate_service.dart';
 import '../../../../core/security/hmac_verifier.dart';
 import '../../../../core/security/url_validator.dart';
 import '../../domain/entity/beam_item.dart';
@@ -29,6 +37,8 @@ final class ClipboardRepoImpl implements ClipboardRepo {
   final ShareIntentService _shareIntentService;
   final AutoSyncPrefsDataSource _autoSyncPrefs;
   final ClipboardLoopGuard _loopGuard;
+  final PeerConnectionProvider? _connectionProvider;
+  final CertificateService? _certificateService;
   final Duration autoSyncPollInterval;
   final Duration pullTimeout;
   final int maxHistoryItems;
@@ -59,6 +69,8 @@ final class ClipboardRepoImpl implements ClipboardRepo {
     required this._urlLauncher,
     required this._shareIntentService,
     required this._autoSyncPrefs,
+    this._connectionProvider,
+    this._certificateService,
     ClipboardLoopGuard? loopGuard,
     this.autoSyncPollInterval = const Duration(milliseconds: 1200),
     this.pullTimeout = const Duration(seconds: 5),
@@ -541,11 +553,475 @@ final class ClipboardRepoImpl implements ClipboardRepo {
         unawaited(_handleIncomingPullRequest(incoming));
       case ProtocolConstants.eventClipboardPullRes:
         unawaited(_handleIncomingPullResponse(incoming));
+      case ProtocolConstants.eventClipboardImageReady:
+        unawaited(_handleIncomingImageReady(incoming));
+      case ProtocolConstants.eventClipboardImagePullReq:
+        unawaited(_handleIncomingImagePullRequest(incoming));
       case ProtocolConstants.eventUrlOpen:
         unawaited(_handleIncomingUrlOpen(incoming));
       default:
         break;
     }
+  }
+
+  @override
+  Future<ApiResult<void>> writeLocalClipboardImage(Uint8List pngBytes) async {
+    try {
+      final hash = _computeBytesSha256(pngBytes);
+      _loopGuard.markLocalObserved(hash);
+      await _clipboardService.writeImagePng(pngBytes);
+      return const ApiSuccess(null);
+    } catch (e) {
+      return ApiFailure(
+        PlatformFailure('Unable to write clipboard image: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<ApiResult<ClipboardBeamItem>> pushClipboardImage({
+    Uint8List? pngBytes,
+    int? width,
+    int? height,
+    required BeamTarget target,
+  }) async {
+    final conn = _connectionProvider;
+    final certs = _certificateService;
+    if (conn == null || certs == null) {
+      return const ApiFailure(
+        PlatformFailure('Image clipboard networking is not configured.'),
+      );
+    }
+
+    Uint8List bytes;
+    var w = width ?? 0;
+    var h = height ?? 0;
+    if (pngBytes != null) {
+      bytes = pngBytes;
+    } else {
+      final clip = await _clipboardService.readImagePng();
+      if (clip == null || clip.pngBytes.isEmpty) {
+        return const ApiFailure(
+          ValidationFailure('No image found in phone clipboard.'),
+        );
+      }
+      bytes = clip.pngBytes;
+      w = clip.width;
+      h = clip.height;
+    }
+
+    if (bytes.length > ProtocolConstants.maxClipboardImageBytes) {
+      return const ApiFailure(
+        ValidationFailure('Clipboard image exceeds 10 MB limit.'),
+      );
+    }
+    if (!_isPngHeader(bytes)) {
+      return const ApiFailure(
+        ValidationFailure('Clipboard image must be a valid PNG.'),
+      );
+    }
+    if (w <= 0 || h <= 0) {
+      final dims = SystemClipboardService.inspectPngDimensions(bytes);
+      if (dims != null) {
+        w = dims.$1;
+        h = dims.$2;
+      }
+    }
+
+    final sha256Hex = _computeBytesSha256(bytes);
+    final peerIds = switch (target) {
+      AllOnlinePeersTarget() => List<String>.from(_transport.onlinePeerIds),
+      ActivePeerTarget(:final deviceIdOverride) => () {
+        final single = _resolveSingleTargetId(deviceIdOverride);
+        return single == null ? const <String>[] : <String>[single];
+      }(),
+    };
+    if (peerIds.isEmpty) {
+      return const ApiFailure(
+        NetworkFailure('No online paired PC selected.'),
+      );
+    }
+
+    final localId = await conn.getLocalDeviceId();
+    var successCount = 0;
+    String? lastImageId;
+    String lastPeerId = peerIds.first;
+    String? lastError;
+
+    for (final peerId in peerIds) {
+      final res = await _uploadClipboardImageToPeer(
+        peerId: peerId,
+        localId: localId,
+        pngBytes: bytes,
+        sha256Hex: sha256Hex,
+        autoSync: false,
+      );
+      switch (res) {
+        case ApiSuccess(:final data):
+          successCount++;
+          lastImageId = data;
+          lastPeerId = peerId;
+        case ApiFailure(:final failure):
+          lastError = failure.message;
+      }
+    }
+
+    if (successCount == 0) {
+      return ApiFailure(
+        NetworkFailure(lastError ?? 'Failed beaming image to PC.'),
+      );
+    }
+
+    _loopGuard.recordOutboundSent(sha256Hex);
+    final isBroadcast = successCount > 1;
+    final item = ClipboardBeamItem(
+      id: _uuid.v4(),
+      kind: BeamItemKind.image,
+      direction: BeamDirection.outgoing,
+      content: w > 0 && h > 0 ? 'PNG ${w}x$h' : 'Clipboard Image',
+      sha256: sha256Hex,
+      peerDeviceId: isBroadcast ? 'broadcast' : lastPeerId,
+      peerDeviceName: isBroadcast
+          ? 'All Online ($successCount)'
+          : (_transport.resolvePeerName(lastPeerId) ?? lastPeerId),
+      timestamp: _now(),
+      isBroadcast: isBroadcast,
+      recipientCount: successCount,
+      imageId: lastImageId,
+      imageWidth: w > 0 ? w : null,
+      imageHeight: h > 0 ? h : null,
+      imageSizeBytes: bytes.length,
+      imageBytes: bytes,
+    );
+    _prependHistory(item);
+    return ApiSuccess(item);
+  }
+
+  @override
+  Future<ApiResult<ClipboardBeamItem?>> pickAndPushClipboardImage({
+    required BeamTarget target,
+  }) async {
+    try {
+      final picked = await _clipboardService.pickImageAsPng();
+      if (picked == null || picked.pngBytes.isEmpty) {
+        return const ApiSuccess(null);
+      }
+      return await pushClipboardImage(
+        pngBytes: picked.pngBytes,
+        width: picked.width,
+        height: picked.height,
+        target: target,
+      );
+    } catch (e) {
+      return ApiFailure(PlatformFailure('Unable to read selected image: $e'));
+    }
+  }
+
+  @override
+  Future<ApiResult<ClipboardBeamItem>> pullClipboardImage({
+    String? peerDeviceId,
+  }) async {
+    final conn = _connectionProvider;
+    final certs = _certificateService;
+    if (conn == null || certs == null) {
+      return const ApiFailure(
+        PlatformFailure('Image clipboard networking is not configured.'),
+      );
+    }
+    final targetId = _resolveSingleTargetId(peerDeviceId);
+    if (targetId == null) {
+      return const ApiFailure(
+        NetworkFailure('No online paired PC selected.'),
+      );
+    }
+    final endpoint = await conn.resolveEndpoint(targetId);
+    if (endpoint == null) {
+      return const ApiFailure(NetworkFailure('Selected PC is not connected.'));
+    }
+
+    HttpClient? client;
+    try {
+      client = certs.createPinnedHttpClient(endpoint.certFingerprint);
+      final localId = await conn.getLocalDeviceId();
+      final uri = Uri(
+        scheme: 'https',
+        host: endpoint.host,
+        port: endpoint.port,
+        path: ProtocolConstants.routeClipboardImageCurrent,
+      );
+      final req = await client.getUrl(uri);
+      req.headers.set(ProtocolConstants.headerDeviceId, localId);
+      req.headers.set(
+        ProtocolConstants.headerAuthorization,
+        '${ProtocolConstants.bearerPrefix}${endpoint.authToken}',
+      );
+      final res = await req.close();
+      if (res.statusCode == HttpStatus.noContent) {
+        return const ApiFailure(
+          ValidationFailure('PC clipboard has no image.'),
+        );
+      }
+      if (res.statusCode != HttpStatus.ok) {
+        return ApiFailure(
+          NetworkFailure('Image pull failed (HTTP ${res.statusCode}).'),
+        );
+      }
+
+      final bytes = await _readBoundedBytes(
+        res,
+        ProtocolConstants.maxClipboardImageBytes,
+      );
+      if (bytes == null || !_isPngHeader(bytes)) {
+        return const ApiFailure(
+          ValidationFailure('Invalid PNG received from PC clipboard.'),
+        );
+      }
+
+      final computed = _computeBytesSha256(bytes);
+      final claimed = res.headers.value('x-lanbeam-sha256');
+      if (claimed != null &&
+          claimed.isNotEmpty &&
+          !_hasValidSha256(claimed, computed)) {
+        return const ApiFailure(
+          ValidationFailure('Clipboard image integrity check failed.'),
+        );
+      }
+      final w = int.tryParse(res.headers.value('x-lanbeam-width') ?? '');
+      final h = int.tryParse(res.headers.value('x-lanbeam-height') ?? '');
+      final imageId = res.headers.value('x-lanbeam-image-id');
+
+      _loopGuard.recordRemoteReceived(computed);
+      try {
+        await _clipboardService.writeImagePng(bytes);
+      } catch (_) {
+        // Still keep image in memory history if OS clipboard write is blocked.
+      }
+
+      final item = ClipboardBeamItem(
+        id: _uuid.v4(),
+        kind: BeamItemKind.image,
+        direction: BeamDirection.incoming,
+        content: w != null && h != null ? 'PNG ${w}x$h' : 'Clipboard Image',
+        sha256: computed,
+        peerDeviceId: targetId,
+        peerDeviceName: _transport.resolvePeerName(targetId) ?? targetId,
+        timestamp: _now(),
+        imageId: imageId,
+        imageWidth: w,
+        imageHeight: h,
+        imageSizeBytes: bytes.length,
+        imageBytes: bytes,
+      );
+      _prependHistory(item);
+      return ApiSuccess(item);
+    } catch (e) {
+      return ApiFailure(NetworkFailure('Failed pulling clipboard image: $e'));
+    } finally {
+      client?.close(force: false);
+    }
+  }
+
+  Future<ApiResult<String?>> _uploadClipboardImageToPeer({
+    required String peerId,
+    required String localId,
+    required Uint8List pngBytes,
+    required String sha256Hex,
+    String? requestId,
+    required bool autoSync,
+  }) async {
+    final conn = _connectionProvider;
+    final certs = _certificateService;
+    if (conn == null || certs == null) {
+      return const ApiFailure(
+        PlatformFailure('Image clipboard networking unavailable.'),
+      );
+    }
+    final endpoint = await conn.resolveEndpoint(peerId);
+    if (endpoint == null) {
+      return const ApiFailure(NetworkFailure('Selected PC is not connected.'));
+    }
+    HttpClient? client;
+    try {
+      client = certs.createPinnedHttpClient(endpoint.certFingerprint);
+      final query = <String, String>{
+        if (requestId != null && requestId.isNotEmpty) 'requestId': requestId,
+        if (autoSync) 'autoSync': 'true',
+      };
+      final uri = Uri(
+        scheme: 'https',
+        host: endpoint.host,
+        port: endpoint.port,
+        path: ProtocolConstants.routeClipboardImage,
+        queryParameters: query.isEmpty ? null : query,
+      );
+      final req = await client.postUrl(uri);
+      req.headers.set(ProtocolConstants.headerDeviceId, localId);
+      req.headers.set(
+        ProtocolConstants.headerAuthorization,
+        '${ProtocolConstants.bearerPrefix}${endpoint.authToken}',
+      );
+      req.headers.set('x-lanbeam-sha256', sha256Hex);
+      req.headers.contentType = ContentType('image', 'png');
+      req.contentLength = pngBytes.length;
+      req.add(pngBytes);
+      final res = await req.close();
+      final body = await utf8.decodeStream(res);
+      if (res.statusCode != HttpStatus.ok) {
+        return ApiFailure(
+          NetworkFailure('Image upload failed (HTTP ${res.statusCode}).'),
+        );
+      }
+      final map = jsonDecode(body);
+      final imageId = map is Map ? map['imageId'] as String? : null;
+      return ApiSuccess(imageId);
+    } catch (e) {
+      return ApiFailure(NetworkFailure('Failed uploading image: $e'));
+    } finally {
+      client?.close(force: false);
+    }
+  }
+
+  Future<void> _handleIncomingImageReady(IncomingPeerEnvelope incoming) async {
+    final conn = _connectionProvider;
+    final certs = _certificateService;
+    if (conn == null || certs == null) return;
+
+    final payload = incoming.envelope.payload;
+    final imageId = payload['imageId'];
+    final claimedSha = payload['sha256'];
+    if (imageId is! String || imageId.isEmpty) return;
+
+    final endpoint = await conn.resolveEndpoint(incoming.peerDeviceId);
+    if (endpoint == null) return;
+
+    HttpClient? client;
+    try {
+      client = certs.createPinnedHttpClient(endpoint.certFingerprint);
+      final localId = await conn.getLocalDeviceId();
+      final uri = Uri(
+        scheme: 'https',
+        host: endpoint.host,
+        port: endpoint.port,
+        path: '${ProtocolConstants.routeClipboardImagePrefix}$imageId',
+      );
+      final req = await client.getUrl(uri);
+      req.headers.set(ProtocolConstants.headerDeviceId, localId);
+      req.headers.set(
+        ProtocolConstants.headerAuthorization,
+        '${ProtocolConstants.bearerPrefix}${endpoint.authToken}',
+      );
+      final res = await req.close();
+      if (res.statusCode != HttpStatus.ok) return;
+      final bytes = await _readBoundedBytes(
+        res,
+        ProtocolConstants.maxClipboardImageBytes,
+      );
+      if (bytes == null || !_isPngHeader(bytes)) return;
+      final computed = _computeBytesSha256(bytes);
+      if (!_hasValidSha256(claimedSha, computed)) return;
+
+      _loopGuard.recordRemoteReceived(computed);
+      try {
+        await _clipboardService.writeImagePng(bytes);
+      } catch (_) {
+        // Still keep image in memory history if OS clipboard write is blocked.
+      }
+
+      if (_disposed) return;
+      final w = (payload['width'] as num?)?.toInt();
+      final h = (payload['height'] as num?)?.toInt();
+      _prependHistory(
+        ClipboardBeamItem(
+          id: incoming.envelope.id,
+          kind: BeamItemKind.image,
+          direction: BeamDirection.incoming,
+          content: w != null && h != null ? 'PNG ${w}x$h' : 'Clipboard Image',
+          sha256: computed,
+          peerDeviceId: incoming.peerDeviceId,
+          peerDeviceName:
+              _transport.resolvePeerName(incoming.peerDeviceId) ??
+              incoming.peerDeviceId,
+          timestamp: _now(),
+          isAutoSync: payload['autoSync'] == true,
+          imageId: imageId,
+          imageWidth: w,
+          imageHeight: h,
+          imageSizeBytes: bytes.length,
+          imageBytes: bytes,
+        ),
+      );
+    } catch (_) {
+    } finally {
+      client?.close(force: false);
+    }
+  }
+
+  Future<void> _handleIncomingImagePullRequest(
+    IncomingPeerEnvelope incoming,
+  ) async {
+    final requestId = incoming.envelope.payload['requestId'];
+    if (requestId is! String || requestId.isEmpty) return;
+
+    final clip = await _clipboardService.readImagePng();
+    if (clip == null || clip.pngBytes.isEmpty) {
+      _transport.sendToPeer(
+        incoming.peerDeviceId,
+        WireEnvelope(
+          id: _uuid.v4(),
+          type: ProtocolConstants.eventClipboardImagePullRes,
+          ts: _now().millisecondsSinceEpoch,
+          payload: {'requestId': requestId, 'empty': true},
+        ),
+      );
+      return;
+    }
+
+    final conn = _connectionProvider;
+    if (conn == null) return;
+    final localId = await conn.getLocalDeviceId();
+    final sha = _computeBytesSha256(clip.pngBytes);
+    final res = await _uploadClipboardImageToPeer(
+      peerId: incoming.peerDeviceId,
+      localId: localId,
+      pngBytes: clip.pngBytes,
+      sha256Hex: sha,
+      requestId: requestId,
+      autoSync: false,
+    );
+    if (res case ApiFailure(:final failure)) {
+      _transport.sendToPeer(
+        incoming.peerDeviceId,
+        WireEnvelope(
+          id: _uuid.v4(),
+          type: ProtocolConstants.eventClipboardImagePullRes,
+          ts: _now().millisecondsSinceEpoch,
+          payload: {'requestId': requestId, 'error': failure.message},
+        ),
+      );
+    }
+  }
+
+  static String _computeBytesSha256(Uint8List bytes) =>
+      sha256.convert(bytes).toString().toLowerCase();
+
+  static bool _isPngHeader(Uint8List bytes) {
+    const sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    if (bytes.length < sig.length) return false;
+    return const ListEquality<int>().equals(bytes.sublist(0, 8), sig);
+  }
+
+  static Future<Uint8List?> _readBoundedBytes(
+    HttpClientResponse res,
+    int maxBytes,
+  ) async {
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in res) {
+      total += chunk.length;
+      if (total > maxBytes) return null;
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   bool _hasValidSha256(Object? claimedHash, String computedHash) {
@@ -784,6 +1260,12 @@ final class ClipboardRepoImpl implements ClipboardRepo {
       final text = await _clipboardService.readText();
       if (text != null && text.trim().isNotEmpty) {
         _loopGuard.markLocalObserved(ClipboardLoopGuard.computeSha256(text));
+      }
+    } catch (_) {}
+    try {
+      final img = await _clipboardService.readImagePng();
+      if (img != null && img.pngBytes.isNotEmpty) {
+        _loopGuard.markLocalObserved(_computeBytesSha256(img.pngBytes));
       }
     } catch (_) {}
   }

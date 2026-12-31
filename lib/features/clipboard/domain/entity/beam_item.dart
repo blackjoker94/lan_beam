@@ -1,11 +1,13 @@
-enum BeamItemKind { text, url }
+import 'dart:typed_data';
+
+enum BeamItemKind { text, url, image }
 
 enum BeamDirection { incoming, outgoing }
 
-/// Memory-only clipboard or URL beam history entry.
+/// Memory-only clipboard, URL, or PNG image beam history entry.
 ///
-/// Redacts [content] in [toString] so sensitive clipboard values never leak
-/// into debug or crash logs.
+/// Redacts [content] and omits raw [imageBytes] in [toString] so sensitive
+/// clipboard values never leak into debug or crash logs.
 final class ClipboardBeamItem {
   final String id;
   final BeamItemKind kind;
@@ -18,6 +20,11 @@ final class ClipboardBeamItem {
   final bool isAutoSync;
   final bool isBroadcast;
   final int recipientCount;
+  final String? imageId;
+  final int? imageWidth;
+  final int? imageHeight;
+  final int? imageSizeBytes;
+  final Uint8List? imageBytes;
 
   const ClipboardBeamItem({
     required this.id,
@@ -31,6 +38,11 @@ final class ClipboardBeamItem {
     this.isAutoSync = false,
     this.isBroadcast = false,
     this.recipientCount = 1,
+    this.imageId,
+    this.imageWidth,
+    this.imageHeight,
+    this.imageSizeBytes,
+    this.imageBytes,
   });
 
   @override
@@ -47,7 +59,12 @@ final class ClipboardBeamItem {
           other.timestamp == timestamp &&
           other.isAutoSync == isAutoSync &&
           other.isBroadcast == isBroadcast &&
-          other.recipientCount == recipientCount;
+          other.recipientCount == recipientCount &&
+          other.imageId == imageId &&
+          other.imageWidth == imageWidth &&
+          other.imageHeight == imageHeight &&
+          other.imageSizeBytes == imageSizeBytes &&
+          other.imageBytes?.length == imageBytes?.length;
 
   @override
   int get hashCode => Object.hash(
@@ -62,9 +79,14 @@ final class ClipboardBeamItem {
     isAutoSync,
     isBroadcast,
     recipientCount,
+    imageId,
+    imageWidth,
+    imageHeight,
+    imageSizeBytes,
+    imageBytes?.length,
   );
 
   @override
   String toString() =>
-      'ClipboardBeamItem(id: $id, kind: ${kind.name}, direction: ${direction.name}, length: ${content.length}, content: <redacted>)';
+      'ClipboardBeamItem(id: $id, kind: ${kind.name}, direction: ${direction.name}, length: ${content.length}, imageId: $imageId, content: <redacted>)';
 }

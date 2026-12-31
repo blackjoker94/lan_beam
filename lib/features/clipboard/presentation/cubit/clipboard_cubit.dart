@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -293,16 +294,146 @@ class ClipboardCubit extends Cubit<ClipboardState> {
     final current = state;
     if (current is! ClipboardLoaded) return;
 
-    final result = await _repo.writeLocalClipboard(item.content);
+    final result = item.kind == BeamItemKind.image && item.imageBytes != null
+        ? await _repo.writeLocalClipboardImage(item.imageBytes!)
+        : await _repo.writeLocalClipboard(item.content);
     if (isClosed) return;
 
     final latest = state;
     if (latest is! ClipboardLoaded) return;
     switch (result) {
       case ApiSuccess():
-        emit(latest.copyWith(lastCopiedItemId: () => item.id));
+        emit(
+          latest.copyWith(
+            lastCopiedItemId: () => item.id,
+            actionSuccessMessage: item.kind == BeamItemKind.image
+                ? () => 'Image copied to phone clipboard.'
+                : null,
+          ),
+        );
       case ApiFailure(:final failure):
         emit(latest.copyWith(actionError: () => mapFailureToMessage(failure)));
+    }
+  }
+
+  Future<void> beamClipboardImage({
+    Uint8List? pngBytes,
+    int? width,
+    int? height,
+    BeamTarget? target,
+  }) async {
+    final current = state;
+    if (current is! ClipboardLoaded) return;
+
+    emit(
+      current.copyWith(
+        isBeaming: true,
+        actionError: () => null,
+        actionSuccessMessage: () => null,
+      ),
+    );
+    final resolvedTarget = target ?? _resolveTarget(current);
+    final result = await _repo.pushClipboardImage(
+      pngBytes: pngBytes,
+      width: width,
+      height: height,
+      target: resolvedTarget,
+    );
+    if (isClosed) return;
+    final latest = state;
+    if (latest is! ClipboardLoaded) return;
+    switch (result) {
+      case ApiSuccess(:final data):
+        emit(
+          latest.copyWith(
+            isBeaming: false,
+            actionSuccessMessage: () => data.isBroadcast
+                ? 'Beamed image to ${data.recipientCount} PCs.'
+                : 'Beamed image to ${data.peerDeviceName}.',
+          ),
+        );
+      case ApiFailure(:final failure):
+        emit(
+          latest.copyWith(
+            isBeaming: false,
+            actionError: () => mapFailureToMessage(failure),
+          ),
+        );
+    }
+  }
+
+  Future<void> pickAndBeamClipboardImage({BeamTarget? target}) async {
+    final current = state;
+    if (current is! ClipboardLoaded) return;
+
+    emit(
+      current.copyWith(
+        isBeaming: true,
+        actionError: () => null,
+        actionSuccessMessage: () => null,
+      ),
+    );
+    final resolvedTarget = target ?? _resolveTarget(current);
+    final result = await _repo.pickAndPushClipboardImage(
+      target: resolvedTarget,
+    );
+    if (isClosed) return;
+    final latest = state;
+    if (latest is! ClipboardLoaded) return;
+    switch (result) {
+      case ApiSuccess(:final data):
+        emit(
+          latest.copyWith(
+            isBeaming: false,
+            actionSuccessMessage: data == null
+                ? null
+                : () => data.isBroadcast
+                      ? 'Beamed image to ${data.recipientCount} PCs.'
+                      : 'Beamed image to ${data.peerDeviceName}.',
+          ),
+        );
+      case ApiFailure(:final failure):
+        emit(
+          latest.copyWith(
+            isBeaming: false,
+            actionError: () => mapFailureToMessage(failure),
+          ),
+        );
+    }
+  }
+
+  Future<void> pullClipboardImageFromPeer({String? peerDeviceId}) async {
+    final current = state;
+    if (current is! ClipboardLoaded) return;
+
+    emit(
+      current.copyWith(
+        isPulling: true,
+        actionError: () => null,
+        actionSuccessMessage: () => null,
+      ),
+    );
+    final targetId = peerDeviceId ?? current.selectedPeerIdOverride;
+    final result = await _repo.pullClipboardImage(peerDeviceId: targetId);
+    if (isClosed) return;
+    final latest = state;
+    if (latest is! ClipboardLoaded) return;
+    switch (result) {
+      case ApiSuccess(:final data):
+        emit(
+          latest.copyWith(
+            isPulling: false,
+            actionSuccessMessage: () =>
+                'Pulled image from ${data.peerDeviceName}.',
+          ),
+        );
+      case ApiFailure(:final failure):
+        emit(
+          latest.copyWith(
+            isPulling: false,
+            actionError: () => mapFailureToMessage(failure),
+          ),
+        );
     }
   }
 

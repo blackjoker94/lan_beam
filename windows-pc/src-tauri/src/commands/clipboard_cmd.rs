@@ -71,3 +71,33 @@ pub fn clear_clipboard_history(state: State<'_, AppState>) -> AppResult<()> {
     state.hub.clipboard().clear_history();
     Ok(())
 }
+
+#[tauri::command]
+pub async fn push_clipboard_image(
+    state: State<'_, AppState>,
+    target: BeamTarget,
+) -> AppResult<ClipboardBeamItem> {
+    state.hub.clipboard().push_clipboard_image(target).await
+}
+
+#[tauri::command]
+pub async fn pull_clipboard_image(
+    state: State<'_, AppState>,
+    peer_device_id: Option<String>,
+) -> AppResult<ClipboardBeamItem> {
+    state
+        .hub
+        .clipboard()
+        .pull_clipboard_image(peer_device_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub fn copy_image_locally(state: State<'_, AppState>, image_id: String) -> AppResult<()> {
+    state.hub.clipboard().copy_cached_image_locally(&image_id)
+}
+
+#[tauri::command]
+pub fn has_local_clipboard_image(state: State<'_, AppState>) -> bool {
+    state.hub.clipboard().has_local_clipboard_image()
+}

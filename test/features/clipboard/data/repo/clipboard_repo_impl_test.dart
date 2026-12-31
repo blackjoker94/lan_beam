@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lan_beam/core/error/api_result.dart';
@@ -73,6 +74,15 @@ final class _FakeClipboardService implements SystemClipboardService {
     text = value;
     writes.add(value);
   }
+
+  @override
+  Future<ClipboardImagePayload?> readImagePng() async => null;
+
+  @override
+  Future<void> writeImagePng(Uint8List pngBytes) async {}
+
+  @override
+  Future<ClipboardImagePayload?> pickImageAsPng() async => null;
 }
 
 final class _FakeUrlLauncher implements ExternalUrlLauncherService {

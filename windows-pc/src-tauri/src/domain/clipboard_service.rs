@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::Duration;
 
@@ -7,13 +7,16 @@ use tokio::sync::{oneshot, watch, RwLock};
 use uuid::Uuid;
 
 use crate::core::error::{AppError, AppResult};
+use crate::core::network::clipboard_routes::{ClipboardImageBridge, ClipboardImageHandler};
 use crate::core::network::https_wss_server::{Clock, HttpsWssServer};
 use crate::core::platform::clipboard_win::{
-    ClipboardLoopGuard, ClipboardProvider, NoopUrlLauncher, UrlLauncher,
+    encode_png_thumbnail_base64, validate_and_inspect_png, ClipboardImageData, ClipboardLoopGuard,
+    ClipboardProvider, NoopUrlLauncher, UrlLauncher,
 };
 use crate::core::protocol::constants::{
-    is_valid_sha256_hex, EVENT_CLIPBOARD_PULL_REQ, EVENT_CLIPBOARD_PULL_RES, EVENT_CLIPBOARD_PUSH,
-    EVENT_URL_OPEN,
+    is_valid_sha256_hex, EVENT_CLIPBOARD_IMAGE_PULL_REQ, EVENT_CLIPBOARD_IMAGE_PULL_RES,
+    EVENT_CLIPBOARD_IMAGE_READY, EVENT_CLIPBOARD_PULL_REQ, EVENT_CLIPBOARD_PULL_RES,
+    EVENT_CLIPBOARD_PUSH, EVENT_URL_OPEN, MAX_CLIPBOARD_IMAGE_CACHE,
 };
 use crate::core::protocol::wire_envelope::WireEnvelope;
 use crate::core::security::hmac_verifier::constant_time_eq;
@@ -46,6 +49,9 @@ pub struct ClipboardService {
     peer_ctx: Arc<dyn ClipboardPeerContext>,
     loop_guard: StdMutex<ClipboardLoopGuard>,
     history: StdMutex<Vec<ClipboardBeamItem>>,
+    image_cache: StdMutex<VecDeque<(String, String, ClipboardImageData)>>,
+    last_clipboard_seq: StdMutex<Option<u32>>,
+    image_bridge: Arc<ClipboardImageBridge>,
     auto_sync_peer_ids: StdMutex<HashSet<String>>,
     pending_pulls: StdMutex<HashMap<String, oneshot::Sender<AppResult<ClipboardBeamItem>>>>,
     pull_timeout: Duration,
@@ -76,12 +82,164 @@ impl ClipboardService {
             server,
             peer_ctx,
             history: StdMutex::new(Vec::new()),
+            image_cache: StdMutex::new(VecDeque::new()),
+            last_clipboard_seq: StdMutex::new(None),
+            image_bridge: Arc::new(ClipboardImageBridge::new()),
             auto_sync_peer_ids: StdMutex::new(initial_auto_sync),
             pending_pulls: StdMutex::new(HashMap::new()),
             pull_timeout: DEFAULT_PULL_TIMEOUT,
             snapshot_tx,
             snapshot_rx,
         }
+    }
+
+    pub fn image_bridge(self: &Arc<Self>) -> Arc<ClipboardImageBridge> {
+        self.image_bridge
+            .set_handler(Arc::clone(self) as Arc<dyn ClipboardImageHandler>);
+        Arc::clone(&self.image_bridge)
+    }
+
+    pub fn has_local_clipboard_image(&self) -> bool {
+        matches!(self.clipboard.read_image_png(), Ok(Some(_)))
+    }
+
+    pub fn copy_cached_image_locally(&self, image_id: &str) -> AppResult<()> {
+        let Some(data) = self.lookup_cached_image(image_id.trim()) else {
+            return Err(AppError::NotFound(
+                "Image is no longer in memory cache.".to_string(),
+            ));
+        };
+        let hash = ClipboardLoopGuard::compute_sha256_bytes(&data.png_bytes);
+        if let Ok(mut guard) = self.loop_guard.lock() {
+            guard.mark_local_observed(&hash);
+        }
+        self.clipboard.write_image_png(&data.png_bytes)?;
+        if let Some(seq) = self.clipboard.clipboard_sequence_number() {
+            if let Ok(mut g) = self.last_clipboard_seq.lock() {
+                *g = Some(seq);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn push_clipboard_image(&self, target: BeamTarget) -> AppResult<ClipboardBeamItem> {
+        let img = self
+            .clipboard
+            .read_image_png()?
+            .ok_or_else(|| AppError::Validation("No image found in Windows clipboard.".into()))?;
+        let sha256 = ClipboardLoopGuard::compute_sha256_bytes(&img.png_bytes);
+        let image_id = Uuid::new_v4().to_string();
+        self.store_cached_image(image_id.clone(), sha256.clone(), img.clone());
+
+        let mut payload = Map::new();
+        payload.insert("imageId".to_string(), json!(image_id));
+        payload.insert("sha256".to_string(), json!(sha256));
+        payload.insert("width".to_string(), json!(img.width));
+        payload.insert("height".to_string(), json!(img.height));
+        payload.insert("sizeBytes".to_string(), json!(img.png_bytes.len()));
+        payload.insert("autoSync".to_string(), json!(false));
+
+        let envelope = WireEnvelope::new(
+            Uuid::new_v4().to_string(),
+            EVENT_CLIPBOARD_IMAGE_READY,
+            self.clock.now_ms(),
+            payload,
+        );
+        let mut item = self
+            .send_beam_envelope(
+                envelope,
+                target,
+                BeamItemKind::Image,
+                format!("PNG {}x{}", img.width, img.height),
+                sha256,
+                false,
+            )
+            .await?;
+        item.image_id = Some(image_id);
+        item.image_width = Some(img.width);
+        item.image_height = Some(img.height);
+        item.image_size_bytes = Some(img.png_bytes.len());
+        item.thumbnail_base64 = encode_png_thumbnail_base64(&img.png_bytes, 360);
+        self.replace_history_item(&item);
+        Ok(item)
+    }
+
+    pub async fn pull_clipboard_image(
+        &self,
+        peer_device_id: Option<&str>,
+    ) -> AppResult<ClipboardBeamItem> {
+        let target_id = self
+            .resolve_single_target_id(peer_device_id)
+            .ok_or_else(|| AppError::Network("No online paired device selected.".to_string()))?;
+
+        let server = self
+            .server
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| AppError::Network("LanBeam server is not running.".to_string()))?;
+
+        let request_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self
+                .pending_pulls
+                .lock()
+                .map_err(|_| AppError::Internal("Pending pull lock poisoned.".to_string()))?;
+            pending.insert(request_id.clone(), tx);
+        }
+
+        let mut payload = Map::new();
+        payload.insert("requestId".to_string(), json!(request_id));
+        let envelope = WireEnvelope::new(
+            request_id.clone(),
+            EVENT_CLIPBOARD_IMAGE_PULL_REQ,
+            self.clock.now_ms(),
+            payload,
+        );
+
+        if !server.send_to_client(&target_id, &envelope).await {
+            if let Ok(mut pending) = self.pending_pulls.lock() {
+                pending.remove(&request_id);
+            }
+            return Err(AppError::Network(
+                "Selected device is not currently connected.".to_string(),
+            ));
+        }
+
+        match tokio::time::timeout(self.pull_timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(AppError::Network(
+                "Clipboard image pull was interrupted.".to_string(),
+            )),
+            Err(_) => {
+                if let Ok(mut pending) = self.pending_pulls.lock() {
+                    pending.remove(&request_id);
+                }
+                Err(AppError::Network(
+                    "Timed out waiting for peer clipboard image.".to_string(),
+                ))
+            }
+        }
+    }
+
+    fn store_cached_image(&self, image_id: String, sha256: String, data: ClipboardImageData) {
+        if let Ok(mut cache) = self.image_cache.lock() {
+            cache.retain(|(id, _, _)| id != &image_id);
+            cache.push_front((image_id, sha256, data));
+            while cache.len() > MAX_CLIPBOARD_IMAGE_CACHE {
+                cache.pop_back();
+            }
+        }
+    }
+
+    fn replace_history_item(&self, updated: &ClipboardBeamItem) {
+        if let Ok(mut guard) = self.history.lock() {
+            if let Some(existing) = guard.iter_mut().find(|i| i.id == updated.id) {
+                *existing = updated.clone();
+            }
+        }
+        self.emit_snapshot();
     }
 
     pub fn set_url_launcher(&self, launcher: Arc<dyn UrlLauncher>) {
@@ -115,7 +273,13 @@ impl ClipboardService {
         if let Ok(mut guard) = self.loop_guard.lock() {
             guard.mark_local_observed(&hash);
         }
-        self.clipboard.write_text(text)
+        self.clipboard.write_text(text)?;
+        if let Some(seq) = self.clipboard.clipboard_sequence_number() {
+            if let Ok(mut g) = self.last_clipboard_seq.lock() {
+                *g = Some(seq);
+            }
+        }
+        Ok(())
     }
 
     pub async fn push_clipboard(
@@ -293,92 +457,207 @@ impl ClipboardService {
                     .await;
             }
             EVENT_CLIPBOARD_PULL_RES => self.handle_incoming_pull_res(peer_device_id, envelope),
+            EVENT_CLIPBOARD_IMAGE_PULL_RES => self.handle_incoming_image_pull_res(envelope),
             EVENT_URL_OPEN => self.handle_incoming_url_open(peer_device_id, envelope),
             _ => {}
         }
     }
 
+    fn handle_incoming_image_pull_res(&self, envelope: WireEnvelope) {
+        let Some(request_id) = envelope
+            .payload
+            .get("requestId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let sender = self
+            .pending_pulls
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(request_id));
+        let Some(tx) = sender else {
+            return;
+        };
+        let err_msg = envelope
+            .payload
+            .get("error")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Peer clipboard has no image.");
+        let _ = tx.send(Err(AppError::Validation(err_msg.to_string())));
+    }
+
     /// Polls the local OS clipboard once and pushes changes strictly to online
-    /// peers with Auto-Sync enabled.
+    /// peers with Auto-Sync enabled. Uses Win32 `GetClipboardSequenceNumber()` as a fast path.
     pub async fn poll_clipboard_for_auto_sync(&self) {
         let targets = self.enabled_online_targets();
         if targets.is_empty() {
             return;
         }
 
-        let Ok(Some(raw_text)) = self.clipboard.read_text() else {
-            return;
-        };
-        if raw_text.trim().is_empty() {
-            return;
-        }
-
-        let hash = ClipboardLoopGuard::compute_sha256(&raw_text);
-        let should_suppress = self
-            .loop_guard
-            .lock()
-            .map(|mut g| g.should_suppress_auto_sync(&hash))
-            .unwrap_or(true);
-        if should_suppress {
-            return;
-        }
-
-        let Some(server) = self.server.read().await.clone() else {
-            return;
-        };
-
-        let mut payload = Map::new();
-        payload.insert("text".to_string(), json!(raw_text));
-        payload.insert("sha256".to_string(), json!(hash));
-        payload.insert("autoSync".to_string(), json!(true));
-        let envelope = WireEnvelope::new(
-            Uuid::new_v4().to_string(),
-            EVENT_CLIPBOARD_PUSH,
-            self.clock.now_ms(),
-            payload,
-        );
-        if envelope.encode().is_err() {
-            return;
-        }
-
-        let mut sent_count = 0usize;
-        let mut last_peer_id = String::new();
-        for peer_id in targets {
-            if server.send_to_client(&peer_id, &envelope).await {
-                sent_count += 1;
-                last_peer_id = peer_id;
-            }
-        }
-
-        if sent_count > 0 {
-            if let Ok(mut guard) = self.loop_guard.lock() {
-                guard.record_outbound_sent(&hash);
-            }
-            let is_broadcast = sent_count > 1;
-            let peer_name = if is_broadcast {
-                format!("{sent_count} Auto-Sync Devices")
-            } else {
-                self.peer_ctx
-                    .resolve_peer_name(&last_peer_id)
-                    .unwrap_or_else(|| last_peer_id.clone())
-            };
-            self.prepend_history(ClipboardBeamItem {
-                id: envelope.id,
-                kind: BeamItemKind::Text,
-                direction: BeamDirection::Outgoing,
-                content: raw_text,
-                sha256: hash,
-                peer_device_id: if is_broadcast {
-                    "broadcast".to_string()
+        if let Some(seq) = self.clipboard.clipboard_sequence_number() {
+            let unchanged = self.last_clipboard_seq.lock().ok().is_some_and(|mut g| {
+                if *g == Some(seq) {
+                    true
                 } else {
-                    last_peer_id
-                },
-                peer_device_name: peer_name,
-                timestamp_ms: self.clock.now_ms(),
-                is_auto_sync: true,
-                is_broadcast,
-                recipient_count: sent_count,
+                    *g = Some(seq);
+                    false
+                }
             });
+            if unchanged {
+                return;
+            }
+        }
+
+        let mut sent_text = false;
+        if let Ok(Some(raw_text)) = self.clipboard.read_text() {
+            if !raw_text.trim().is_empty() {
+                let hash = ClipboardLoopGuard::compute_sha256(&raw_text);
+                let should_suppress = self
+                    .loop_guard
+                    .lock()
+                    .map(|mut g| g.should_suppress_auto_sync(&hash))
+                    .unwrap_or(true);
+                if !should_suppress {
+                    if let Some(server) = self.server.read().await.clone() {
+                        let mut payload = Map::new();
+                        payload.insert("text".to_string(), json!(raw_text));
+                        payload.insert("sha256".to_string(), json!(hash));
+                        payload.insert("autoSync".to_string(), json!(true));
+                        let envelope = WireEnvelope::new(
+                            Uuid::new_v4().to_string(),
+                            EVENT_CLIPBOARD_PUSH,
+                            self.clock.now_ms(),
+                            payload,
+                        );
+                        if envelope.encode().is_ok() {
+                            let mut sent_count = 0usize;
+                            let mut last_peer_id = String::new();
+                            for peer_id in &targets {
+                                if server.send_to_client(peer_id, &envelope).await {
+                                    sent_count += 1;
+                                    last_peer_id = peer_id.clone();
+                                }
+                            }
+                            if sent_count > 0 {
+                                sent_text = true;
+                                if let Ok(mut guard) = self.loop_guard.lock() {
+                                    guard.record_outbound_sent(&hash);
+                                }
+                                let is_broadcast = sent_count > 1;
+                                let peer_name = if is_broadcast {
+                                    format!("{sent_count} Auto-Sync Devices")
+                                } else {
+                                    self.peer_ctx
+                                        .resolve_peer_name(&last_peer_id)
+                                        .unwrap_or_else(|| last_peer_id.clone())
+                                };
+                                self.prepend_history(ClipboardBeamItem {
+                                    id: envelope.id,
+                                    kind: BeamItemKind::Text,
+                                    direction: BeamDirection::Outgoing,
+                                    content: raw_text,
+                                    sha256: hash,
+                                    peer_device_id: if is_broadcast {
+                                        "broadcast".to_string()
+                                    } else {
+                                        last_peer_id
+                                    },
+                                    peer_device_name: peer_name,
+                                    timestamp_ms: self.clock.now_ms(),
+                                    is_auto_sync: true,
+                                    is_broadcast,
+                                    recipient_count: sent_count,
+                                    image_id: None,
+                                    image_width: None,
+                                    image_height: None,
+                                    image_size_bytes: None,
+                                    thumbnail_base64: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if sent_text {
+            return;
+        }
+
+        if let Ok(Some(img)) = self.clipboard.read_image_png() {
+            let hash = ClipboardLoopGuard::compute_sha256_bytes(&img.png_bytes);
+            let should_suppress = self
+                .loop_guard
+                .lock()
+                .map(|mut g| g.should_suppress_auto_sync(&hash))
+                .unwrap_or(true);
+            if should_suppress {
+                return;
+            }
+            let Some(server) = self.server.read().await.clone() else {
+                return;
+            };
+            let image_id = Uuid::new_v4().to_string();
+            self.store_cached_image(image_id.clone(), hash.clone(), img.clone());
+            let mut payload = Map::new();
+            payload.insert("imageId".to_string(), json!(image_id));
+            payload.insert("sha256".to_string(), json!(hash));
+            payload.insert("width".to_string(), json!(img.width));
+            payload.insert("height".to_string(), json!(img.height));
+            payload.insert("sizeBytes".to_string(), json!(img.png_bytes.len()));
+            payload.insert("autoSync".to_string(), json!(true));
+            let envelope = WireEnvelope::new(
+                Uuid::new_v4().to_string(),
+                EVENT_CLIPBOARD_IMAGE_READY,
+                self.clock.now_ms(),
+                payload,
+            );
+            let mut sent_count = 0usize;
+            let mut last_peer_id = String::new();
+            for peer_id in &targets {
+                if server.send_to_client(peer_id, &envelope).await {
+                    sent_count += 1;
+                    last_peer_id = peer_id.clone();
+                }
+            }
+            if sent_count > 0 {
+                if let Ok(mut guard) = self.loop_guard.lock() {
+                    guard.record_outbound_sent(&hash);
+                }
+                let is_broadcast = sent_count > 1;
+                let peer_name = if is_broadcast {
+                    format!("{sent_count} Auto-Sync Devices")
+                } else {
+                    self.peer_ctx
+                        .resolve_peer_name(&last_peer_id)
+                        .unwrap_or_else(|| last_peer_id.clone())
+                };
+                self.prepend_history(ClipboardBeamItem {
+                    id: envelope.id,
+                    kind: BeamItemKind::Image,
+                    direction: BeamDirection::Outgoing,
+                    content: format!("PNG {}x{}", img.width, img.height),
+                    sha256: hash,
+                    peer_device_id: if is_broadcast {
+                        "broadcast".to_string()
+                    } else {
+                        last_peer_id
+                    },
+                    peer_device_name: peer_name,
+                    timestamp_ms: self.clock.now_ms(),
+                    is_auto_sync: true,
+                    is_broadcast,
+                    recipient_count: sent_count,
+                    image_id: Some(image_id),
+                    image_width: Some(img.width),
+                    image_height: Some(img.height),
+                    image_size_bytes: Some(img.png_bytes.len()),
+                    thumbnail_base64: encode_png_thumbnail_base64(&img.png_bytes, 360),
+                });
+            }
         }
     }
 
@@ -406,7 +685,7 @@ impl ClipboardService {
                         "No online paired devices available.".to_string(),
                     ));
                 }
-                if kind == BeamItemKind::Text {
+                if kind == BeamItemKind::Text || kind == BeamItemKind::Image {
                     if let Ok(mut guard) = self.loop_guard.lock() {
                         guard.record_outbound_sent(&sha256);
                     }
@@ -423,6 +702,11 @@ impl ClipboardService {
                     is_auto_sync,
                     is_broadcast: true,
                     recipient_count: sent_count,
+                    image_id: None,
+                    image_width: None,
+                    image_height: None,
+                    image_size_bytes: None,
+                    thumbnail_base64: None,
                 };
                 self.prepend_history(item.clone());
                 Ok(item)
@@ -438,7 +722,7 @@ impl ClipboardService {
                         "Selected device is not currently connected.".to_string(),
                     ));
                 }
-                if kind == BeamItemKind::Text {
+                if kind == BeamItemKind::Text || kind == BeamItemKind::Image {
                     if let Ok(mut guard) = self.loop_guard.lock() {
                         guard.record_outbound_sent(&sha256);
                     }
@@ -459,6 +743,11 @@ impl ClipboardService {
                     is_auto_sync,
                     is_broadcast: false,
                     recipient_count: 1,
+                    image_id: None,
+                    image_width: None,
+                    image_height: None,
+                    image_size_bytes: None,
+                    thumbnail_base64: None,
                 };
                 self.prepend_history(item.clone());
                 Ok(item)
@@ -490,6 +779,11 @@ impl ClipboardService {
             guard.record_remote_received(&computed);
         }
         let _ = self.clipboard.write_text(raw_text);
+        if let Some(seq) = self.clipboard.clipboard_sequence_number() {
+            if let Ok(mut g) = self.last_clipboard_seq.lock() {
+                *g = Some(seq);
+            }
+        }
 
         let peer_name = self
             .peer_ctx
@@ -508,6 +802,11 @@ impl ClipboardService {
             is_auto_sync,
             is_broadcast: false,
             recipient_count: 1,
+            image_id: None,
+            image_width: None,
+            image_height: None,
+            image_size_bytes: None,
+            thumbnail_base64: None,
         });
     }
 
@@ -656,6 +955,11 @@ impl ClipboardService {
             guard.record_remote_received(&computed);
         }
         let _ = self.clipboard.write_text(text);
+        if let Some(seq) = self.clipboard.clipboard_sequence_number() {
+            if let Ok(mut g) = self.last_clipboard_seq.lock() {
+                *g = Some(seq);
+            }
+        }
 
         let peer_name = self
             .peer_ctx
@@ -674,6 +978,11 @@ impl ClipboardService {
             is_auto_sync: false,
             is_broadcast: false,
             recipient_count: 1,
+            image_id: None,
+            image_width: None,
+            image_height: None,
+            image_size_bytes: None,
+            thumbnail_base64: None,
         };
         self.prepend_history(item.clone());
         let _ = tx.send(Ok(item));
@@ -705,18 +1014,34 @@ impl ClipboardService {
             is_auto_sync: false,
             is_broadcast: false,
             recipient_count: 1,
+            image_id: None,
+            image_width: None,
+            image_height: None,
+            image_size_bytes: None,
+            thumbnail_base64: None,
         });
 
         let _ = self.open_url_locally(&valid_url);
     }
 
     fn prime_local_clipboard_hash(&self) {
+        if let Some(seq) = self.clipboard.clipboard_sequence_number() {
+            if let Ok(mut g) = self.last_clipboard_seq.lock() {
+                *g = Some(seq);
+            }
+        }
         if let Ok(Some(text)) = self.clipboard.read_text() {
             if !text.trim().is_empty() {
                 let hash = ClipboardLoopGuard::compute_sha256(&text);
                 if let Ok(mut guard) = self.loop_guard.lock() {
                     guard.mark_local_observed(&hash);
                 }
+            }
+        }
+        if let Ok(Some(img)) = self.clipboard.read_image_png() {
+            let hash = ClipboardLoopGuard::compute_sha256_bytes(&img.png_bytes);
+            if let Ok(mut guard) = self.loop_guard.lock() {
+                guard.mark_local_observed(&hash);
             }
         }
     }
@@ -780,4 +1105,102 @@ fn has_valid_sha256(claimed: Option<&str>, computed: &str) -> bool {
     };
     let normalized = raw.to_ascii_lowercase();
     is_valid_sha256_hex(&normalized) && constant_time_eq(computed, &normalized)
+}
+
+impl ClipboardImageHandler for ClipboardService {
+    fn ingest_incoming_image(
+        &self,
+        peer_device_id: &str,
+        png_bytes: Vec<u8>,
+        claimed_sha256: Option<&str>,
+        request_id: Option<&str>,
+        auto_sync: bool,
+    ) -> AppResult<ClipboardBeamItem> {
+        let (width, height) = validate_and_inspect_png(&png_bytes)?;
+        let computed = ClipboardLoopGuard::compute_sha256_bytes(&png_bytes);
+        if let Some(claimed) = claimed_sha256.filter(|s| !s.is_empty()) {
+            let normalized = claimed.to_ascii_lowercase();
+            if !is_valid_sha256_hex(&normalized) || !constant_time_eq(&computed, &normalized) {
+                return Err(AppError::Validation(
+                    "Clipboard image SHA-256 mismatch.".to_string(),
+                ));
+            }
+        }
+
+        // Record hash BEFORE writing OS clipboard to suppress echo loops.
+        if let Ok(mut guard) = self.loop_guard.lock() {
+            guard.record_remote_received(&computed);
+        }
+        self.clipboard.write_image_png(&png_bytes)?;
+        if let Some(seq) = self.clipboard.clipboard_sequence_number() {
+            if let Ok(mut g) = self.last_clipboard_seq.lock() {
+                *g = Some(seq);
+            }
+        }
+
+        let image_id = Uuid::new_v4().to_string();
+        let size_bytes = png_bytes.len();
+        let thumb_b64 = encode_png_thumbnail_base64(&png_bytes, 360);
+        self.store_cached_image(
+            image_id.clone(),
+            computed.clone(),
+            ClipboardImageData {
+                png_bytes,
+                width,
+                height,
+            },
+        );
+
+        let peer_name = self
+            .peer_ctx
+            .resolve_peer_name(peer_device_id)
+            .unwrap_or_else(|| peer_device_id.to_string());
+
+        let item = ClipboardBeamItem {
+            id: Uuid::new_v4().to_string(),
+            kind: BeamItemKind::Image,
+            direction: BeamDirection::Incoming,
+            content: format!("PNG {width}x{height}"),
+            sha256: computed,
+            peer_device_id: peer_device_id.to_string(),
+            peer_device_name: peer_name,
+            timestamp_ms: self.clock.now_ms(),
+            is_auto_sync: auto_sync,
+            is_broadcast: false,
+            recipient_count: 1,
+            image_id: Some(image_id),
+            image_width: Some(width),
+            image_height: Some(height),
+            image_size_bytes: Some(size_bytes),
+            thumbnail_base64: thumb_b64,
+        };
+        self.prepend_history(item.clone());
+
+        if let Some(req_id) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(mut pending) = self.pending_pulls.lock() {
+                if let Some(tx) = pending.remove(req_id) {
+                    let _ = tx.send(Ok(item.clone()));
+                }
+            }
+        }
+        Ok(item)
+    }
+
+    fn capture_current_image(&self) -> AppResult<Option<(String, String, ClipboardImageData)>> {
+        let Some(img) = self.clipboard.read_image_png()? else {
+            return Ok(None);
+        };
+        let sha = ClipboardLoopGuard::compute_sha256_bytes(&img.png_bytes);
+        let id = Uuid::new_v4().to_string();
+        self.store_cached_image(id.clone(), sha.clone(), img.clone());
+        Ok(Some((id, sha, img)))
+    }
+
+    fn lookup_cached_image(&self, image_id: &str) -> Option<ClipboardImageData> {
+        self.image_cache.lock().ok().and_then(|c| {
+            c.iter()
+                .find(|(id, _, _)| id == image_id)
+                .map(|(_, _, d)| d.clone())
+        })
+    }
 }

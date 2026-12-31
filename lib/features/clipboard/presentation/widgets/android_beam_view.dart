@@ -545,6 +545,132 @@ class _AndroidBeamViewState extends State<AndroidBeamView> {
                               ),
                             ],
                           ),
+                          if (_mode == _AndroidBeamMode.clipboard) ...[
+                            const SizedBox(height: AppSpacing.sm),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 48,
+                                    child: OutlinedButton.icon(
+                                      onPressed: clip.isBeaming
+                                          ? null
+                                          : () => context
+                                                .read<ClipboardCubit>()
+                                                .beamClipboardImage(
+                                                  target: resolvedTarget,
+                                                ),
+                                      style: OutlinedButton.styleFrom(
+                                        backgroundColor: AppColors.recessed,
+                                        foregroundColor: AppColors.textPrimary,
+                                        side: const BorderSide(
+                                          color: AppColors.border,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: AppSpacing.sm,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            AppRadii.md,
+                                          ),
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.content_paste_rounded,
+                                        size: 16,
+                                        color: AppColors.beaconCyan,
+                                      ),
+                                      label: const Text(
+                                        'Beam Image',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12.5),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.sm),
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 48,
+                                    child: OutlinedButton.icon(
+                                      onPressed: clip.isBeaming
+                                          ? null
+                                          : () => context
+                                                .read<ClipboardCubit>()
+                                                .pickAndBeamClipboardImage(
+                                                  target: resolvedTarget,
+                                                ),
+                                      style: OutlinedButton.styleFrom(
+                                        backgroundColor: AppColors.recessed,
+                                        foregroundColor: AppColors.textPrimary,
+                                        side: const BorderSide(
+                                          color: AppColors.border,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: AppSpacing.sm,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            AppRadii.md,
+                                          ),
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.add_photo_alternate_outlined,
+                                        size: 16,
+                                        color: AppColors.beaconCyan,
+                                      ),
+                                      label: const Text(
+                                        'Pick Image',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12.5),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: AppSpacing.sm),
+                            SizedBox(
+                              height: 48,
+                              child: OutlinedButton.icon(
+                                onPressed: clip.isPulling
+                                    ? null
+                                    : () => context
+                                          .read<ClipboardCubit>()
+                                          .pullClipboardImageFromPeer(
+                                            peerDeviceId:
+                                                selectedSession?.device.deviceId,
+                                          ),
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: AppColors.recessed,
+                                  foregroundColor: AppColors.beaconCyan,
+                                  side: const BorderSide(
+                                    color: AppColors.beaconBorder,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadii.md,
+                                    ),
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.image_search_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  clip.isPulling
+                                      ? 'Pulling image…'
+                                      : 'Pull PC Image',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ],
                     ),

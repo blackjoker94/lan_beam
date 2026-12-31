@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../../../core/error/api_result.dart';
 import '../entity/beam_item.dart';
 import '../entity/beam_target.dart';
@@ -23,6 +25,23 @@ abstract interface class ClipboardRepo {
   });
 
   Future<ApiResult<ClipboardBeamItem>> pullClipboard({String? peerDeviceId});
+
+  Future<ApiResult<ClipboardBeamItem>> pushClipboardImage({
+    Uint8List? pngBytes,
+    int? width,
+    int? height,
+    required BeamTarget target,
+  });
+
+  Future<ApiResult<ClipboardBeamItem?>> pickAndPushClipboardImage({
+    required BeamTarget target,
+  });
+
+  Future<ApiResult<ClipboardBeamItem>> pullClipboardImage({
+    String? peerDeviceId,
+  });
+
+  Future<ApiResult<void>> writeLocalClipboardImage(Uint8List pngBytes);
 
   Future<ApiResult<ClipboardBeamItem>> sendUrl({
     required String url,

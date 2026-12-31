@@ -1,4 +1,5 @@
 pub mod capture_routes;
+pub mod clipboard_routes;
 pub mod file_stream_routes;
 pub mod https_wss_server;
 pub mod media_stream_routes;

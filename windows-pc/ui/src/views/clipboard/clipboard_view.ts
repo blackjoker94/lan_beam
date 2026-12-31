@@ -9,14 +9,24 @@ export interface ClipboardViewCallbacks {
   onPasteLocal: () => Promise<string | null>;
   onPushClipboard: (text: string, target: BeamTarget) => Promise<void>;
   onPullClipboard: (peerDeviceId: string | null) => Promise<ClipboardBeamItem | null>;
+  onPushClipboardImage: (target: BeamTarget) => Promise<void>;
+  onPullClipboardImage: (peerDeviceId: string | null) => Promise<ClipboardBeamItem | null>;
+  onCopyImageLocally: (imageId: string) => Promise<boolean>;
   onSendUrl: (url: string, target: BeamTarget) => Promise<void>;
   onOpenUrlLocally: (url: string) => Promise<void>;
-  onCopyLocally: (text: string) => Promise<void>;
+  onCopyLocally: (text: string) => Promise<boolean>;
   onSetAutoSync: (peerDeviceId: string, enabled: boolean) => Promise<void>;
   onClearHistory: () => Promise<void>;
 }
 
-type HistoryFilter = "all" | "incoming" | "links";
+type HistoryFilter = "all" | "incoming" | "links" | "images";
+
+function formatImageSize(bytes: number | null | undefined): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
 
 const MAX_WS_BYTES = 65536;
 const textEncoder = new TextEncoder();
@@ -309,6 +319,45 @@ export class ClipboardView {
       this.updateByteCounter();
     });
     leftActions.appendChild(clearBtn);
+
+    const beamImgBtn = el(
+      "button",
+      "btn btn-sm",
+      "Beam Image",
+    ) as HTMLButtonElement;
+    beamImgBtn.type = "button";
+    beamImgBtn.disabled = this.isBeaming || selected === null;
+    beamImgBtn.addEventListener("click", () => {
+      this.isBeaming = true;
+      this.render();
+      void this.cb
+        .onPushClipboardImage(this.resolveBeamTarget())
+        .finally(() => {
+          this.isBeaming = false;
+          this.render();
+        });
+    });
+    leftActions.appendChild(beamImgBtn);
+
+    const pullImgBtn = el(
+      "button",
+      "btn btn-sm",
+      "Pull Image",
+    ) as HTMLButtonElement;
+    pullImgBtn.type = "button";
+    pullImgBtn.disabled = this.isPulling || selected === null;
+    pullImgBtn.addEventListener("click", () => {
+      this.isPulling = true;
+      this.render();
+      void this.cb
+        .onPullClipboardImage(selected ? selected.device.deviceId : null)
+        .finally(() => {
+          this.isPulling = false;
+          this.render();
+        });
+    });
+    leftActions.appendChild(pullImgBtn);
+
     actions.appendChild(leftActions);
 
     const beamBtn = el(
@@ -406,6 +455,7 @@ export class ClipboardView {
       { id: "all", label: "All" },
       { id: "incoming", label: "Incoming" },
       { id: "links", label: "Links" },
+      { id: "images", label: "Images" },
     ];
     for (const f of filters) {
       const btn = el(
@@ -426,6 +476,7 @@ export class ClipboardView {
     const filtered = this.snapshot.history.filter((item) => {
       if (this.historyFilter === "incoming") return item.direction === "incoming";
       if (this.historyFilter === "links") return item.kind === "url";
+      if (this.historyFilter === "images") return item.kind === "image";
       return true;
     });
 
@@ -473,19 +524,28 @@ export class ClipboardView {
   private buildHistoryCard(item: ClipboardBeamItem): HTMLElement {
     const isIncoming = item.direction === "incoming";
     const isUrl = item.kind === "url";
+    const isImage = item.kind === "image";
     const card = el(
       "article",
-      `clip-history-card${isIncoming && isUrl ? " url-incoming" : ""}`,
+      `clip-history-card${isIncoming && (isUrl || isImage) ? " url-incoming" : ""}`,
     );
 
     const top = el("div", "clip-card-top");
-    top.appendChild(el("span", `clip-dot${isUrl ? " beacon" : " online"}`));
+    top.appendChild(
+      el("span", `clip-dot${isUrl || isImage ? " beacon" : " online"}`),
+    );
     const fromName = isIncoming ? item.peerDeviceName : this.localDeviceName;
     const toName = isIncoming ? this.localDeviceName : item.peerDeviceName;
     top.appendChild(el("span", "clip-route", `${fromName} → ${toName}`));
 
-    const badgeLabel = isUrl ? "URL" : item.isAutoSync ? "AUTO" : "TEXT";
-    const badgeVariant = isUrl ? "beacon" : "success";
+    const badgeLabel = isImage
+      ? "IMAGE"
+      : isUrl
+        ? "URL"
+        : item.isAutoSync
+          ? "AUTO"
+          : "TEXT";
+    const badgeVariant = isUrl || isImage ? "beacon" : "success";
     top.appendChild(
       el("span", `status-pill ${badgeVariant} mono clip-kind-pill`, badgeLabel),
     );
@@ -494,8 +554,28 @@ export class ClipboardView {
     );
     card.appendChild(top);
 
-    const body = el("pre", "clip-card-content mono", item.content);
-    card.appendChild(body);
+    if (isImage) {
+      if (item.thumbnailBase64 && item.thumbnailBase64.length > 0) {
+        const img = el("img", "clip-image-thumb") as HTMLImageElement;
+        img.alt = "Clipboard PNG preview";
+        img.src = `data:image/png;base64,${item.thumbnailBase64}`;
+        card.appendChild(img);
+      } else {
+        card.appendChild(
+          el("div", "clip-image-meta mono", "PNG preview unavailable (memory cleared)"),
+        );
+      }
+      const dims =
+        item.imageWidth && item.imageHeight
+          ? `${item.imageWidth}×${item.imageHeight}`
+          : "";
+      const sizeStr = formatImageSize(item.imageSizeBytes);
+      const metaText = [dims, sizeStr, "PNG"].filter(Boolean).join(" · ");
+      card.appendChild(el("div", "clip-image-meta mono", metaText));
+    } else {
+      const body = el("pre", "clip-card-content mono", item.content);
+      card.appendChild(body);
+    }
 
     const actions = el("div", "clip-card-actions");
     if (isUrl) {
@@ -511,7 +591,7 @@ export class ClipboardView {
       actions.appendChild(openBtn);
     }
 
-    if (!isIncoming) {
+    if (!isIncoming && !isImage) {
       const rebeamBtn = el("button", "btn btn-sm", "Re-beam") as HTMLButtonElement;
       rebeamBtn.type = "button";
       rebeamBtn.addEventListener("click", () => {
@@ -529,11 +609,16 @@ export class ClipboardView {
     const copyBtn = el(
       "button",
       `btn btn-sm${isCopied ? " clip-copied" : ""}`,
-      isCopied ? "Copied" : "Copy",
+      isCopied ? "Copied" : isImage ? "Copy Image" : "Copy",
     ) as HTMLButtonElement;
     copyBtn.type = "button";
+    copyBtn.disabled = isImage && !item.imageId;
     copyBtn.addEventListener("click", () => {
-      void this.cb.onCopyLocally(item.content).then(() => {
+      const op = isImage && item.imageId
+        ? this.cb.onCopyImageLocally(item.imageId)
+        : this.cb.onCopyLocally(item.content);
+      void op.then((copied) => {
+        if (!copied) return;
         this.copiedItemId = item.id;
         if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);
         this.copiedTimer = window.setTimeout(() => {

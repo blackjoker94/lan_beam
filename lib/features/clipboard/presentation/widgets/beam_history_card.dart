@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/byte_formatter.dart';
 import '../../../../core/widgets/status_pill.dart';
 import '../../domain/entity/beam_item.dart';
 
@@ -38,10 +39,20 @@ class BeamHistoryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isIncoming = item.direction == BeamDirection.incoming;
     final isUrl = item.kind == BeamItemKind.url;
-    final dotColor = isUrl ? AppColors.beaconCyan : AppColors.signal;
+    final isImage = item.kind == BeamItemKind.image;
+    final dotColor = (isUrl || isImage)
+        ? AppColors.beaconCyan
+        : AppColors.signal;
     final fromName = isIncoming ? item.peerDeviceName : localDeviceName;
     final toName = isIncoming ? localDeviceName : item.peerDeviceName;
     final actionHeight = compact ? 48.0 : 44.0;
+    final imageMeta = <String>[
+      if (item.imageWidth != null && item.imageHeight != null)
+        '${item.imageWidth}×${item.imageHeight}',
+      if (item.imageSizeBytes != null)
+        ByteFormatter.formatBytes(item.imageSizeBytes!),
+      'PNG',
+    ].join(' · ');
 
     return Container(
       padding: EdgeInsets.all(compact ? AppSpacing.md : AppSpacing.md + 2),
@@ -79,7 +90,14 @@ class BeamHistoryCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: AppSpacing.xs),
-              if (isUrl)
+              if (isImage)
+                const StatusPill.beacon(
+                  label: 'IMAGE',
+                  showDot: false,
+                  monospace: true,
+                  padding: EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                )
+              else if (isUrl)
                 const StatusPill.beacon(
                   label: 'URL',
                   showDot: false,
@@ -111,14 +129,72 @@ class BeamHistoryCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
-          SelectableText(
-            item.content,
-            maxLines: compact ? 2 : 4,
-            style: AppTextStyles.mono(
-              fontSize: 12.5,
-              color: AppColors.textPrimary,
+          if (isImage) ...[
+            if (item.imageBytes != null && item.imageBytes!.isNotEmpty)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadii.md),
+                child: Container(
+                  width: double.infinity,
+                  constraints: BoxConstraints(maxHeight: compact ? 156 : 220),
+                  color: AppColors.elevated,
+                  child: Image.memory(
+                    item.imageBytes!,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, _, _) => const Padding(
+                      padding: EdgeInsets.all(AppSpacing.lg),
+                      child: Icon(
+                        Icons.broken_image_outlined,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else
+              Container(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                decoration: BoxDecoration(
+                  color: AppColors.elevated,
+                  borderRadius: BorderRadius.circular(AppRadii.md),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.image_outlined,
+                      size: 16,
+                      color: AppColors.beaconCyan,
+                    ),
+                    SizedBox(width: AppSpacing.xs),
+                    Text(
+                      'Image preview unavailable (memory cleared)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: AppSpacing.xs + 2),
+            Text(
+              imageMeta,
+              style: AppTextStyles.mono(
+                fontSize: 11,
+                color: AppColors.textMuted,
+              ),
             ),
-          ),
+          ] else
+            SelectableText(
+              item.content,
+              maxLines: compact ? 2 : 4,
+              style: AppTextStyles.mono(
+                fontSize: 12.5,
+                color: AppColors.textPrimary,
+              ),
+            ),
           const SizedBox(height: AppSpacing.sm + 2),
           Wrap(
             alignment: WrapAlignment.end,
@@ -147,7 +223,7 @@ class BeamHistoryCard extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (!isIncoming && onRebeam != null)
+              if (!isIncoming && !isImage && onRebeam != null)
                 SizedBox(
                   height: actionHeight,
                   child: OutlinedButton(

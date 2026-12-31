@@ -36,6 +36,10 @@ abstract interface class AndroidCaptureService {
   Future<void> stopMicCapture();
   Future<bool> startCamCapture({bool useFrontCamera = false});
   Future<void> stopCamCapture();
+  Future<bool> startAudioPlayback({int sampleRate = 48000, int channels = 2});
+  Future<void> writeAudioPcm(Uint8List pcmBytes);
+  Future<void> setAudioPlaybackGain(double gain);
+  Future<void> stopAudioPlayback();
   Future<void> dispose();
 }
 
@@ -166,8 +170,62 @@ final class MethodChannelAndroidCaptureService
   }
 
   @override
+  Future<bool> startAudioPlayback({
+    int sampleRate = 48000,
+    int channels = 2,
+  }) async {
+    try {
+      return await _method.invokeMethod<bool>('startAudioPlayback', {
+            'sampleRate': sampleRate,
+            'channels': channels,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> writeAudioPcm(Uint8List pcmBytes) async {
+    try {
+      await _method.invokeMethod<bool>('writeAudioPcm', {'pcm': pcmBytes});
+    } on PlatformException {
+      // Ignore audio write drop errors.
+    } on MissingPluginException {
+      // Ignore on unsupported platforms.
+    }
+  }
+
+  @override
+  Future<void> setAudioPlaybackGain(double gain) async {
+    try {
+      await _method.invokeMethod<bool>('setAudioPlaybackGain', {
+        'gain': gain.clamp(0.0, 1.0),
+      });
+    } on PlatformException {
+      // Ignore gain update errors.
+    } on MissingPluginException {
+      // Ignore on unsupported platforms.
+    }
+  }
+
+  @override
+  Future<void> stopAudioPlayback() async {
+    try {
+      await _method.invokeMethod<bool>('stopAudioPlayback');
+    } on PlatformException {
+      // Ignore teardown errors.
+    } on MissingPluginException {
+      // Ignore on unsupported platforms.
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     await stopMicCapture();
+    await stopAudioPlayback();
     await stopCamCapture();
   }
 }
@@ -200,6 +258,21 @@ final class NoopAndroidCaptureService implements AndroidCaptureService {
 
   @override
   Future<void> stopCamCapture() async {}
+
+  @override
+  Future<bool> startAudioPlayback({
+    int sampleRate = 48000,
+    int channels = 2,
+  }) async => true;
+
+  @override
+  Future<void> writeAudioPcm(Uint8List pcmBytes) async {}
+
+  @override
+  Future<void> setAudioPlaybackGain(double gain) async {}
+
+  @override
+  Future<void> stopAudioPlayback() async {}
 
   @override
   Future<void> dispose() async {}

@@ -13,6 +13,7 @@ import '../../../../core/network/peer_connection_provider.dart';
 import '../../../../core/network/peer_message_transport.dart';
 import '../../../../core/platform/android_capture_service.dart';
 import '../../../../core/platform/file_transfer_platform_service.dart';
+import '../../../../core/protocol/lan_audio_frame.dart';
 import '../../../../core/protocol/protocol_constants.dart';
 import '../../../../core/protocol/udp_mic_packet.dart';
 import '../../../../core/protocol/wire_envelope.dart';
@@ -34,6 +35,8 @@ final class CaptureRepoImpl implements CaptureRepo {
       StreamController<Uint8List>.broadcast();
   final StreamController<double> _micVuCtrl =
       StreamController<double>.broadcast();
+  final StreamController<double> _pcAudioVuCtrl =
+      StreamController<double>.broadcast();
   final StreamController<int> _camFramesCtrl =
       StreamController<int>.broadcast();
   final StreamController<CaptureStreamStoppedEvent> _streamStoppedCtrl =
@@ -43,6 +46,10 @@ final class CaptureRepoImpl implements CaptureRepo {
   StreamSubscription<NativeCaptureEvent>? _nativeSub;
   HttpClient? _peekClient;
   String? _peekPeerId;
+  HttpClient? _pcAudioClient;
+  String? _pcAudioPeerId;
+  DateTime _lastPcAudioVuEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double _pcAudioGain = 1.0;
   Completer<Map<String, Object?>>? _micReadyCompleter;
 
   String? _micPeerId;
@@ -75,6 +82,9 @@ final class CaptureRepoImpl implements CaptureRepo {
 
   @override
   Stream<double> get micVuLevelStream => _micVuCtrl.stream;
+
+  @override
+  Stream<double> get pcAudioVuLevelStream => _pcAudioVuCtrl.stream;
 
   @override
   Stream<int> get camFramesSentStream => _camFramesCtrl.stream;
@@ -112,12 +122,29 @@ final class CaptureRepoImpl implements CaptureRepo {
             ),
           );
         }
+      case ProtocolConstants.eventCaptureAudioStop:
+        if (_pcAudioPeerId == msg.peerDeviceId) {
+          unawaited(
+            _stopPcAudioInternal(
+              emitStoppedEvent: true,
+              reason: 'Private Listening stopped by PC',
+            ),
+          );
+        }
       case ProtocolConstants.eventSessionUnpair:
         if (_peekPeerId == msg.peerDeviceId) {
           unawaited(
             _stopScreenPeekInternal(
               emitStoppedEvent: true,
               reason: 'Screen Peek stopped (PC unpaired)',
+            ),
+          );
+        }
+        if (_pcAudioPeerId == msg.peerDeviceId) {
+          unawaited(
+            _stopPcAudioInternal(
+              emitStoppedEvent: true,
+              reason: 'Private Listening stopped (PC unpaired)',
             ),
           );
         }
@@ -754,8 +781,169 @@ final class CaptureRepoImpl implements CaptureRepo {
   }
 
   @override
+  Future<ApiResult<void>> startPcAudioListen(String peerDeviceId) async {
+    await stopPcAudioListen();
+    final endpoint = await _connectionProvider.resolveEndpoint(peerDeviceId);
+    if (endpoint == null) {
+      return const ApiFailure(NetworkFailure('Selected PC is not connected.'));
+    }
+    HttpClient? client;
+    try {
+      client = _certificateService.createPinnedHttpClient(
+        endpoint.certFingerprint,
+      );
+      _pcAudioClient = client;
+      _pcAudioPeerId = peerDeviceId;
+      final localId = await _connectionProvider.getLocalDeviceId();
+      final uri = Uri(
+        scheme: 'https',
+        host: endpoint.host,
+        port: endpoint.port,
+        path: ProtocolConstants.routeAudioListen,
+      );
+      final req = await client.getUrl(uri);
+      req.headers.set(ProtocolConstants.headerDeviceId, localId);
+      req.headers.set(
+        ProtocolConstants.headerAuthorization,
+        '${ProtocolConstants.bearerPrefix}${endpoint.authToken}',
+      );
+      final res = await req.close();
+      if (res.statusCode == HttpStatus.forbidden) {
+        await stopPcAudioListen();
+        return const ApiFailure(
+          AuthFailure('Private Listening is disabled on the PC.'),
+        );
+      }
+      if (res.statusCode != HttpStatus.ok) {
+        await stopPcAudioListen();
+        return ApiFailure(
+          NetworkFailure('Private Listening failed (${res.statusCode}).'),
+        );
+      }
+
+      final sampleRate =
+          int.tryParse(res.headers.value('x-lanbeam-sample-rate') ?? '') ??
+          ProtocolConstants.audioListenSampleRateHz;
+      final channels =
+          int.tryParse(res.headers.value('x-lanbeam-channels') ?? '') ??
+          ProtocolConstants.audioListenChannels;
+
+      final ok = await _captureService.startAudioPlayback(
+        sampleRate: sampleRate,
+        channels: channels,
+      );
+      if (!ok) {
+        await stopPcAudioListen();
+        return const ApiFailure(
+          PlatformFailure('Could not initialize Android audio output.'),
+        );
+      }
+      await _captureService.setAudioPlaybackGain(_pcAudioGain);
+
+      final parser = LanAudioFrameParser();
+      unawaited(
+        res
+            .listen(
+              (chunk) {
+                try {
+                  final frames = parser.addChunk(chunk);
+                  for (final frame in frames) {
+                    if (frame.isSilent && frame.pcmBytes.isEmpty) {
+                      continue;
+                    }
+                    unawaited(_captureService.writeAudioPcm(frame.pcmBytes));
+                    final now = DateTime.now();
+                    if (now.difference(_lastPcAudioVuEmitAt).inMilliseconds >=
+                        100) {
+                      _lastPcAudioVuEmitAt = now;
+                      final level = frame.isSilent
+                          ? 0.0
+                          : _computeRms(frame.pcmBytes);
+                      if (!_pcAudioVuCtrl.isClosed) {
+                        _pcAudioVuCtrl.add(level);
+                      }
+                    }
+                  }
+                } catch (_) {
+                  unawaited(
+                    _stopPcAudioInternal(
+                      emitStoppedEvent: true,
+                      reason: 'Private Listening stream format error',
+                    ),
+                  );
+                }
+              },
+              onDone: () {
+                if (identical(_pcAudioClient, client)) {
+                  unawaited(
+                    _stopPcAudioInternal(
+                      emitStoppedEvent: true,
+                      reason: 'Private Listening ended',
+                    ),
+                  );
+                }
+              },
+              onError: (_) {
+                if (identical(_pcAudioClient, client)) {
+                  unawaited(
+                    _stopPcAudioInternal(
+                      emitStoppedEvent: true,
+                      reason: 'Private Listening disconnected',
+                    ),
+                  );
+                }
+              },
+              cancelOnError: true,
+            )
+            .asFuture<void>(),
+      );
+      return const ApiSuccess(null);
+    } catch (e) {
+      await stopPcAudioListen();
+      return ApiFailure(
+        NetworkFailure('Failed starting Private Listening: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<void> setPcAudioGain(double gain) async {
+    _pcAudioGain = gain.clamp(0.0, 1.0);
+    await _captureService.setAudioPlaybackGain(_pcAudioGain);
+  }
+
+  @override
+  Future<void> stopPcAudioListen() async {
+    await _stopPcAudioInternal(emitStoppedEvent: false);
+  }
+
+  Future<void> _stopPcAudioInternal({
+    required bool emitStoppedEvent,
+    String? reason,
+  }) async {
+    final hadActive = _pcAudioClient != null || _pcAudioPeerId != null;
+    final client = _pcAudioClient;
+    _pcAudioClient = null;
+    _pcAudioPeerId = null;
+    client?.close(force: true);
+    await _captureService.stopAudioPlayback();
+    if (!_pcAudioVuCtrl.isClosed) {
+      _pcAudioVuCtrl.add(0.0);
+    }
+    if (emitStoppedEvent && hadActive && !_streamStoppedCtrl.isClosed) {
+      _streamStoppedCtrl.add(
+        CaptureStreamStoppedEvent(
+          kind: CaptureStreamKind.pcAudio,
+          reason: reason,
+        ),
+      );
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     await stopScreenPeek();
+    await stopPcAudioListen();
     await stopLanMic();
     await stopLanCam();
     await _wssSub?.cancel();
@@ -763,6 +951,7 @@ final class CaptureRepoImpl implements CaptureRepo {
     await _captureService.dispose();
     await _peekFrameCtrl.close();
     await _micVuCtrl.close();
+    await _pcAudioVuCtrl.close();
     await _camFramesCtrl.close();
     await _streamStoppedCtrl.close();
   }

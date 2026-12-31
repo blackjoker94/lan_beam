@@ -56,8 +56,8 @@ final class CapturedScreenshotResult {
   });
 }
 
-/// Identifies a live Phase 10 capture stream.
-enum CaptureStreamKind { peek, mic, cam }
+/// Identifies a live Phase 10 / v2.1 capture stream.
+enum CaptureStreamKind { peek, mic, cam, pcAudio }
 
 /// Lifecycle event emitted when a capture stream stops remotely or ends on EOF.
 final class CaptureStreamStoppedEvent {

@@ -17,6 +17,7 @@ void main() {
   late _MockCaptureRepo repo;
   late StreamController<Uint8List> peekCtrl;
   late StreamController<double> vuCtrl;
+  late StreamController<double> pcAudioVuCtrl;
   late StreamController<int> camCtrl;
   late StreamController<CaptureStreamStoppedEvent> stoppedCtrl;
 
@@ -41,20 +42,25 @@ void main() {
     repo = _MockCaptureRepo();
     peekCtrl = StreamController<Uint8List>.broadcast();
     vuCtrl = StreamController<double>.broadcast();
+    pcAudioVuCtrl = StreamController<double>.broadcast();
     camCtrl = StreamController<int>.broadcast();
     stoppedCtrl = StreamController<CaptureStreamStoppedEvent>.broadcast();
     when(() => repo.peekFrameStream).thenAnswer((_) => peekCtrl.stream);
     when(() => repo.micVuLevelStream).thenAnswer((_) => vuCtrl.stream);
+    when(() => repo.pcAudioVuLevelStream)
+        .thenAnswer((_) => pcAudioVuCtrl.stream);
     when(() => repo.camFramesSentStream).thenAnswer((_) => camCtrl.stream);
     when(() => repo.streamStoppedStream).thenAnswer((_) => stoppedCtrl.stream);
     when(() => repo.stopScreenPeek()).thenAnswer((_) async {});
     when(() => repo.stopLanMic()).thenAnswer((_) async {});
     when(() => repo.stopLanCam()).thenAnswer((_) async {});
+    when(() => repo.stopPcAudioListen()).thenAnswer((_) async {});
   });
 
   tearDown(() async {
     await peekCtrl.close();
     await vuCtrl.close();
+    await pcAudioVuCtrl.close();
     await camCtrl.close();
     await stoppedCtrl.close();
   });

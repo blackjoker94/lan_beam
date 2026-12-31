@@ -23,6 +23,9 @@ final class CaptureLoaded extends CaptureState {
   final bool micActive;
   final String? micTransport;
   final double micVuLevel;
+  final bool pcAudioActive;
+  final double pcAudioVuLevel;
+  final double pcAudioGain;
   final bool camActive;
   final bool useFrontCamera;
   final int camFramesSent;
@@ -40,6 +43,9 @@ final class CaptureLoaded extends CaptureState {
     this.micActive = false,
     this.micTransport,
     this.micVuLevel = 0.0,
+    this.pcAudioActive = false,
+    this.pcAudioVuLevel = 0.0,
+    this.pcAudioGain = 1.0,
     this.camActive = false,
     this.useFrontCamera = false,
     this.camFramesSent = 0,
@@ -58,6 +64,9 @@ final class CaptureLoaded extends CaptureState {
     bool? micActive,
     String? micTransport,
     double? micVuLevel,
+    bool? pcAudioActive,
+    double? pcAudioVuLevel,
+    double? pcAudioGain,
     bool? camActive,
     bool? useFrontCamera,
     int? camFramesSent,
@@ -76,6 +85,9 @@ final class CaptureLoaded extends CaptureState {
       micActive: micActive ?? this.micActive,
       micTransport: micTransport ?? this.micTransport,
       micVuLevel: micVuLevel ?? this.micVuLevel,
+      pcAudioActive: pcAudioActive ?? this.pcAudioActive,
+      pcAudioVuLevel: pcAudioVuLevel ?? this.pcAudioVuLevel,
+      pcAudioGain: pcAudioGain ?? this.pcAudioGain,
       camActive: camActive ?? this.camActive,
       useFrontCamera: useFrontCamera ?? this.useFrontCamera,
       camFramesSent: camFramesSent ?? this.camFramesSent,
@@ -103,6 +115,9 @@ final class CaptureLoaded extends CaptureState {
           other.micActive == micActive &&
           other.micTransport == micTransport &&
           other.micVuLevel == micVuLevel &&
+          other.pcAudioActive == pcAudioActive &&
+          other.pcAudioVuLevel == pcAudioVuLevel &&
+          other.pcAudioGain == pcAudioGain &&
           other.camActive == camActive &&
           other.useFrontCamera == useFrontCamera &&
           other.camFramesSent == camFramesSent &&
@@ -121,6 +136,9 @@ final class CaptureLoaded extends CaptureState {
     micActive,
     micTransport,
     micVuLevel,
+    pcAudioActive,
+    pcAudioVuLevel,
+    pcAudioGain,
     camActive,
     useFrontCamera,
     camFramesSent,

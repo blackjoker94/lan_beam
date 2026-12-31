@@ -40,6 +40,7 @@ export interface MeshViewCallbacks {
   onStopPeek: (sessionId: string) => Promise<void>;
   onStopMic: () => Promise<void>;
   onStopCam: () => Promise<void>;
+  onStopPcAudioListen: (sessionId?: string | null) => Promise<void>;
   onGetLatestCamFrame: () => Promise<LatestCamFrameView | null>;
   onCopyMjpegUrl: (url: string) => Promise<void>;
 }
@@ -203,6 +204,7 @@ export class MeshView {
       allowLanMic: true,
       allowLanCam: true,
       monitorMicLocally: false,
+      allowPcAudioListen: true,
     },
     displays: [],
     activePeeks: [],
@@ -219,6 +221,14 @@ export class MeshView {
       height: 0,
       fps: 0,
       frameSeq: 0,
+    },
+    audioListen: {
+      active: false,
+      listenerCount: 0,
+      sampleRate: 48000,
+      channels: 2,
+      vuLevel: 0,
+      sessions: [],
     },
   };
   private snapshot: MeshSnapshot = {
@@ -493,7 +503,70 @@ export class MeshView {
         });
       }),
     );
+    toggles.appendChild(
+      makeToggle("PC Audio", s.allowPcAudioListen, () => {
+        void this.cb.onUpdateCaptureSettings({
+          ...s,
+          allowPcAudioListen: !s.allowPcAudioListen,
+        });
+      }),
+    );
     children.push(toggles);
+
+    // Private Listening (PC Audio -> Phone) card
+    const audioListen = snap.audioListen ?? {
+      active: false,
+      listenerCount: 0,
+      sampleRate: 48000,
+      channels: 2,
+      vuLevel: 0,
+      sessions: [],
+    };
+    const audioRow = el(
+      "div",
+      `mesh-rule-row${audioListen.active ? " stream-active-row" : ""}`,
+    );
+    const audioInfo = el("div", "mesh-rule-info");
+    const audioTop = el("div", "mesh-node-top");
+    audioTop.appendChild(
+      el("span", `mesh-node-dot${audioListen.active ? " online" : ""}`),
+    );
+    audioTop.appendChild(
+      el(
+        "div",
+        "mesh-activity-title",
+        audioListen.active
+          ? `Private Listening · ${audioListen.listenerCount} listener${audioListen.listenerCount === 1 ? "" : "s"}`
+          : "Private Listening · Idle",
+      ),
+    );
+    audioInfo.appendChild(audioTop);
+    const audioVuTrack = el("div", "capture-vu-track");
+    const audioVuFill = el("div", "capture-vu-fill");
+    const audioPct = Math.round(
+      Math.max(0, Math.min(1, audioListen.vuLevel)) * 100,
+    );
+    audioVuFill.style.width = `${audioPct}%`;
+    audioVuTrack.appendChild(audioVuFill);
+    audioInfo.appendChild(audioVuTrack);
+    const listenerNames =
+      audioListen.sessions.length > 0
+        ? ` (${audioListen.sessions.map((sess) => sess.peerDeviceName).join(", ")})`
+        : "";
+    const audioSubText = audioListen.active
+      ? `${(audioListen.sampleRate / 1000).toFixed(0)} kHz Stereo PCM${listenerNames}`
+      : "Lower TV/speaker volume rather than muting master audio (loopback captures silence when muted)";
+    audioInfo.appendChild(el("div", "mesh-rule-sub mono", audioSubText));
+    audioRow.appendChild(audioInfo);
+    if (audioListen.active) {
+      const stopAudioBtn = el("button", "btn btn-sm btn-danger", "Stop Audio");
+      stopAudioBtn.type = "button";
+      stopAudioBtn.addEventListener("click", () => {
+        void this.cb.onStopPcAudioListen(null);
+      });
+      audioRow.appendChild(stopAudioBtn);
+    }
+    children.push(audioRow);
 
     // Displays & active Screen Peeks
     const peekSummary = el("div", "mesh-rule-row");

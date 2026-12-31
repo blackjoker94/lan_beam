@@ -75,7 +75,7 @@ class AndroidCaptureCard extends StatelessWidget {
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       const StatusPill.muted(
-                        label: 'v2.0',
+                        label: 'v2.1',
                         showDot: false,
                         monospace: true,
                       ),
@@ -104,7 +104,7 @@ class AndroidCaptureCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Text(
-                          'Grab PNG screenshots, peek your PC monitor, or stream phone Mic/Cam over LAN.',
+                          'Grab PNG screenshots, peek your PC monitor, stream phone Mic/Cam, or use Private Listening.',
                           style: TextStyle(
                             fontSize: 12.5,
                             color: AppColors.textMuted,
@@ -117,6 +117,9 @@ class AndroidCaptureCard extends StatelessWidget {
                           isPeeking: false,
                           micActive: false,
                           camActive: false,
+                          pcAudioActive: false,
+                          pcAudioVuLevel: 0.0,
+                          pcAudioGain: 1.0,
                           useFrontCamera: false,
                           micVuLevel: 0.0,
                           micTransport: null,
@@ -136,6 +139,9 @@ class AndroidCaptureCard extends StatelessWidget {
                       :final micActive,
                       :final micTransport,
                       :final micVuLevel,
+                      :final pcAudioActive,
+                      :final pcAudioVuLevel,
+                      :final pcAudioGain,
                       :final camActive,
                       :final useFrontCamera,
                       :final camFramesSent,
@@ -207,6 +213,9 @@ class AndroidCaptureCard extends StatelessWidget {
                             isPeeking: isPeeking,
                             micActive: micActive,
                             camActive: camActive,
+                            pcAudioActive: pcAudioActive,
+                            pcAudioVuLevel: pcAudioVuLevel,
+                            pcAudioGain: pcAudioGain,
                             useFrontCamera: useFrontCamera,
                             micVuLevel: micVuLevel,
                             micTransport: micTransport,
@@ -234,6 +243,9 @@ class _ActionRow extends StatelessWidget {
   final bool isPeeking;
   final bool micActive;
   final bool camActive;
+  final bool pcAudioActive;
+  final double pcAudioVuLevel;
+  final double pcAudioGain;
   final bool useFrontCamera;
   final double micVuLevel;
   final String? micTransport;
@@ -247,6 +259,9 @@ class _ActionRow extends StatelessWidget {
     required this.isPeeking,
     required this.micActive,
     required this.camActive,
+    required this.pcAudioActive,
+    required this.pcAudioVuLevel,
+    required this.pcAudioGain,
     required this.useFrontCamera,
     required this.micVuLevel,
     required this.micTransport,
@@ -455,6 +470,153 @@ class _ActionRow extends StatelessWidget {
                   ),
                 ),
               ],
+            ],
+          ),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Container(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: AppColors.recessed,
+            borderRadius: BorderRadius.circular(AppRadii.lg),
+            border: Border.all(
+              color: pcAudioActive ? AppColors.signalBorder : AppColors.border,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Private Listening',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.xs),
+                  const StatusPill.muted(
+                    label: '48 kHz Stereo',
+                    showDot: false,
+                    monospace: true,
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              SizedBox(
+                height: 48,
+                child: FilledButton.icon(
+                  onPressed: pcAudioActive
+                      ? () => context
+                            .read<CaptureCubit>()
+                            .togglePcAudioListen(activeId)
+                      : (isOnline && activeId != null
+                            ? () => context
+                                  .read<CaptureCubit>()
+                                  .togglePcAudioListen(activeId)
+                            : null),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: pcAudioActive
+                        ? AppColors.dangerTint
+                        : AppColors.elevated,
+                    foregroundColor: pcAudioActive
+                        ? AppColors.danger
+                        : AppColors.textPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppRadii.md),
+                    ),
+                  ),
+                  icon: Icon(
+                    pcAudioActive
+                        ? Icons.headset_off_rounded
+                        : Icons.headphones_rounded,
+                    size: 18,
+                  ),
+                  label: Text(
+                    pcAudioActive ? 'Stop Listening' : 'Listen to PC Audio',
+                  ),
+                ),
+              ),
+              if (pcAudioActive) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Text(
+                      'L',
+                      style: AppTextStyles.mono(
+                        fontSize: 10.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Expanded(
+                      child: LinearProgressIndicator(
+                        value: pcAudioVuLevel.clamp(0.0, 1.0),
+                        color: AppColors.signal,
+                        backgroundColor: AppColors.elevated,
+                        minHeight: 5,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Row(
+                  children: [
+                    Text(
+                      'R',
+                      style: AppTextStyles.mono(
+                        fontSize: 10.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Expanded(
+                      child: LinearProgressIndicator(
+                        value: (pcAudioVuLevel * 0.96).clamp(0.0, 1.0),
+                        color: AppColors.beaconCyan,
+                        backgroundColor: AppColors.elevated,
+                        minHeight: 5,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                children: [
+                  const Text(
+                    'Phone Gain',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: pcAudioGain.clamp(0.0, 1.0),
+                      onChanged: (val) => context
+                          .read<CaptureCubit>()
+                          .setPcAudioGain(val, activeId),
+                      activeColor: AppColors.signal,
+                      inactiveColor: AppColors.elevated,
+                    ),
+                  ),
+                  Text(
+                    '${(pcAudioGain * 100).round()}%',
+                    style: AppTextStyles.mono(
+                      fontSize: 11,
+                      color: AppColors.signal,
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),

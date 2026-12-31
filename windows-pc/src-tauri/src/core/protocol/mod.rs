@@ -1,3 +1,4 @@
+pub mod audio_frame;
 pub mod constants;
 pub mod discovery_packet;
 pub mod pairing_qr;

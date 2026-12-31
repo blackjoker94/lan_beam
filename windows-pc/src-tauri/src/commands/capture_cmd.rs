@@ -41,3 +41,15 @@ pub async fn stop_lan_cam(state: State<'_, AppState>) -> AppResult<CaptureSnapsh
 pub fn get_latest_cam_frame(state: State<'_, AppState>) -> Option<LatestCamFrameView> {
     state.hub.capture().get_latest_cam_frame()
 }
+
+#[tauri::command]
+pub async fn stop_pc_audio_listen(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> AppResult<CaptureSnapshot> {
+    Ok(state
+        .hub
+        .capture()
+        .stop_pc_audio_listen(session_id.as_deref())
+        .await)
+}

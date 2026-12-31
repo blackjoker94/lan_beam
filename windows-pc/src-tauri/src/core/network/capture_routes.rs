@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,9 +20,15 @@ use uuid::Uuid;
 
 use crate::core::error::{AppError, AppResult};
 use crate::core::network::udp_mic_listener::IncomingUdpMicChunk;
+use crate::core::platform::audio_loopback_win::{
+    compute_stereo_pcm16_rms, LoopbackAudioChunk, PcAudioLoopbackService,
+    SyntheticAudioLoopbackService,
+};
 use crate::core::platform::audio_render_win::LanMicAudioSink;
 use crate::core::platform::screen_capture_win::ScreenCaptureService;
+use crate::core::protocol::audio_frame::{encode_audio_frame, AUDIO_FRAME_FLAG_SILENT};
 use crate::core::protocol::constants::{
+    AUDIO_LISTEN_BITS_PER_SAMPLE, AUDIO_LISTEN_CHANNELS, AUDIO_LISTEN_SAMPLE_RATE_HZ,
     DEFAULT_PEEK_MAX_WIDTH, DEFAULT_SCREENSHOT_MAX_WIDTH, DEFAULT_SCREEN_PEEK_FPS,
     MAX_CAM_FRAME_BYTES, MAX_CAPTURE_MAX_WIDTH, MAX_MIC_HTTP_CHUNK_BYTES, MAX_SCREEN_PEEK_FPS,
     MIN_CAPTURE_MAX_WIDTH,
@@ -29,7 +36,8 @@ use crate::core::protocol::constants::{
 use crate::core::protocol::udp_mic::UdpMicPacket;
 use crate::core::security::hmac_verifier::{constant_time_eq, generate_nonce};
 use crate::domain::entities::{
-    ActivePeekSession, CaptureSettings, LanCamStatus, LanMicStatus, LatestCamFrameView,
+    ActiveAudioListenSession, ActivePeekSession, CaptureSettings, LanCamStatus, LanMicStatus,
+    LatestCamFrameView, PcAudioListenStatus,
 };
 
 const PEEK_BOUNDARY: &str = "lanbeamframe";
@@ -68,6 +76,34 @@ pub struct MicChunkQuery {
 struct ActivePeekEntry {
     session: ActivePeekSession,
     cancel: CancellationToken,
+}
+
+struct ActiveAudioListenEntry {
+    session: ActiveAudioListenSession,
+    cancel: CancellationToken,
+}
+
+struct AudioListenState {
+    sessions: HashMap<String, ActiveAudioListenEntry>,
+    stop_flag: Option<Arc<AtomicBool>>,
+    frame_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    seq: Arc<AtomicU32>,
+    vu_level: f32,
+    last_notify_at: Instant,
+}
+
+impl Default for AudioListenState {
+    fn default() -> Self {
+        let (frame_tx, _) = broadcast::channel(12);
+        Self {
+            sessions: HashMap::new(),
+            stop_flag: None,
+            frame_tx,
+            seq: Arc::new(AtomicU32::new(0)),
+            vu_level: 0.0,
+            last_notify_at: Instant::now() - MIC_NOTIFY_THROTTLE,
+        }
+    }
 }
 
 struct ActiveMicState {
@@ -155,8 +191,10 @@ type PeerNameResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub struct CaptureBridge {
     screen_capture: Arc<dyn ScreenCaptureService>,
     mic_sink: Arc<dyn LanMicAudioSink>,
+    audio_loopback: Arc<dyn PcAudioLoopbackService>,
     settings: Arc<StdRwLock<CaptureSettings>>,
     active_peeks: Arc<StdMutex<HashMap<String, ActivePeekEntry>>>,
+    audio_listen: Arc<StdMutex<AudioListenState>>,
     mic_state: Arc<StdMutex<ActiveMicState>>,
     cam_state: Arc<StdMutex<LatestCamFrameState>>,
     mjpeg_handle: Arc<StdMutex<Option<LocalMjpegHandle>>>,
@@ -169,12 +207,26 @@ impl CaptureBridge {
         screen_capture: Arc<dyn ScreenCaptureService>,
         mic_sink: Arc<dyn LanMicAudioSink>,
     ) -> Self {
+        Self::with_audio_loopback(
+            screen_capture,
+            mic_sink,
+            Arc::new(SyntheticAudioLoopbackService::new()),
+        )
+    }
+
+    pub fn with_audio_loopback(
+        screen_capture: Arc<dyn ScreenCaptureService>,
+        mic_sink: Arc<dyn LanMicAudioSink>,
+        audio_loopback: Arc<dyn PcAudioLoopbackService>,
+    ) -> Self {
         let (events_tx, _) = broadcast::channel(64);
         Self {
             screen_capture,
             mic_sink,
+            audio_loopback,
             settings: Arc::new(StdRwLock::new(CaptureSettings::default())),
             active_peeks: Arc::new(StdMutex::new(HashMap::new())),
+            audio_listen: Arc::new(StdMutex::new(AudioListenState::default())),
             mic_state: Arc::new(StdMutex::new(ActiveMicState::default())),
             cam_state: Arc::new(StdMutex::new(LatestCamFrameState::default())),
             mjpeg_handle: Arc::new(StdMutex::new(None)),
@@ -220,7 +272,81 @@ impl CaptureBridge {
         if !settings.allow_lan_cam {
             self.stop_cam_for_peer(None);
         }
+        if !settings.allow_pc_audio_listen {
+            let _ = self.stop_audio_listen_sessions(None, None);
+        }
         let _ = self.events_tx.send(());
+    }
+
+    pub fn audio_listen_status_snapshot(&self) -> PcAudioListenStatus {
+        let Ok(guard) = self.audio_listen.lock() else {
+            return PcAudioListenStatus::default();
+        };
+        let mut sessions: Vec<ActiveAudioListenSession> =
+            guard.sessions.values().map(|e| e.session.clone()).collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.started_at_ms));
+        PcAudioListenStatus {
+            active: !sessions.is_empty(),
+            listener_count: sessions.len(),
+            sample_rate: AUDIO_LISTEN_SAMPLE_RATE_HZ,
+            channels: AUDIO_LISTEN_CHANNELS,
+            vu_level: if sessions.is_empty() {
+                0.0
+            } else {
+                guard.vu_level
+            },
+            sessions,
+        }
+    }
+
+    /// Cancels matching Private Listening sessions and returns affected `(session_id, peer_id)` pairs.
+    pub fn stop_audio_listen_sessions(
+        &self,
+        session_id: Option<&str>,
+        peer_device_id: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut stopped = Vec::new();
+        let mut tokens = Vec::new();
+        let mut should_stop_loopback = false;
+        let mut stop_flag_to_set: Option<Arc<AtomicBool>> = None;
+
+        if let Ok(mut guard) = self.audio_listen.lock() {
+            let ids: Vec<String> = guard
+                .sessions
+                .iter()
+                .filter(|(id, entry)| {
+                    let match_sess = session_id.is_none_or(|s| s == id.as_str());
+                    let match_peer =
+                        peer_device_id.is_none_or(|p| p == entry.session.peer_device_id.as_str());
+                    match_sess && match_peer
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for id in ids {
+                if let Some(entry) = guard.sessions.remove(&id) {
+                    stopped.push((entry.session.session_id, entry.session.peer_device_id));
+                    tokens.push(entry.cancel);
+                }
+            }
+            if guard.sessions.is_empty() {
+                guard.vu_level = 0.0;
+                stop_flag_to_set = guard.stop_flag.take();
+                should_stop_loopback = stop_flag_to_set.is_some();
+            }
+        }
+
+        for tok in tokens {
+            tok.cancel();
+        }
+        if should_stop_loopback {
+            if let Some(flag) = stop_flag_to_set {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+        if !stopped.is_empty() {
+            let _ = self.events_tx.send(());
+        }
+        stopped
     }
 
     pub fn active_peeks_snapshot(&self) -> Vec<ActivePeekSession> {
@@ -538,7 +664,8 @@ impl CaptureBridge {
         }
         let mic_changed = self.stop_mic_for_peer(Some(peer_device_id));
         let cam_changed = self.stop_cam_for_peer(Some(peer_device_id));
-        if !peek_tokens.is_empty() && !mic_changed && !cam_changed {
+        let audio_stopped = self.stop_audio_listen_sessions(None, Some(peer_device_id));
+        if !peek_tokens.is_empty() && !mic_changed && !cam_changed && audio_stopped.is_empty() {
             let _ = self.events_tx.send(());
         }
     }
@@ -811,6 +938,218 @@ impl CaptureBridge {
         }
         self.ingest_mic_pcm(peer_device_id, sample_rate, &body, "https");
         (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    }
+
+    /// `GET /api/v1/audio/listen` — streams framed `LBA1` 48 kHz stereo PCM16LE
+    /// captured from Windows WASAPI Loopback over pinned TLS 1.3.
+    pub async fn handle_audio_listen(&self, peer_device_id: &str) -> Response {
+        if !self.settings().allow_pc_audio_listen {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "Private Listening is disabled on this PC.",
+            );
+        }
+
+        let session_id = Uuid::new_v4().to_string();
+        let cancel_token = CancellationToken::new();
+        let peer_name = self.resolve_peer_name(peer_device_id);
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+            .unwrap_or(0);
+
+        let (rx, need_start_flag) = {
+            let Ok(mut guard) = self.audio_listen.lock() else {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Audio listen state lock poisoned.",
+                );
+            };
+            guard.sessions.insert(
+                session_id.clone(),
+                ActiveAudioListenEntry {
+                    session: ActiveAudioListenSession {
+                        session_id: session_id.clone(),
+                        peer_device_id: peer_device_id.to_string(),
+                        peer_device_name: peer_name,
+                        sample_rate: AUDIO_LISTEN_SAMPLE_RATE_HZ,
+                        channels: AUDIO_LISTEN_CHANNELS,
+                        started_at_ms: now_ms,
+                    },
+                    cancel: cancel_token.clone(),
+                },
+            );
+            let rx = guard.frame_tx.subscribe();
+            let flag = if guard.stop_flag.is_none() {
+                let stop_flag = Arc::new(AtomicBool::new(false));
+                guard.stop_flag = Some(Arc::clone(&stop_flag));
+                Some((stop_flag, guard.frame_tx.clone(), Arc::clone(&guard.seq)))
+            } else {
+                None
+            };
+            (rx, flag)
+        };
+
+        if let Some((stop_flag, frame_tx, seq_counter)) = need_start_flag {
+            let audio_listen_ref = Arc::clone(&self.audio_listen);
+            let events_tx = self.events_tx.clone();
+            let exit_guard = LoopbackThreadExitGuard {
+                stop_flag: Arc::clone(&stop_flag),
+                audio_listen: Arc::clone(&self.audio_listen),
+                events_tx: self.events_tx.clone(),
+            };
+            let on_chunk: Arc<dyn Fn(LoopbackAudioChunk) + Send + Sync> = Arc::new(move |chunk| {
+                let _keep_exit_guard = &exit_guard;
+                let seq = seq_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                let seq = if seq == 0 {
+                    seq_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+                } else {
+                    seq
+                };
+                let flags = if chunk.is_silent {
+                    AUDIO_FRAME_FLAG_SILENT
+                } else {
+                    0
+                };
+                let level = if chunk.is_silent {
+                    0.0
+                } else {
+                    compute_stereo_pcm16_rms(&chunk.pcm_le)
+                };
+                let Some(encoded) = encode_audio_frame(seq, flags, &chunk.pcm_le) else {
+                    return;
+                };
+                let _ = frame_tx.send(Arc::new(encoded));
+                let should_notify = if let Ok(mut g) = audio_listen_ref.lock() {
+                    g.vu_level = level;
+                    if g.last_notify_at.elapsed() >= MIC_NOTIFY_THROTTLE {
+                        g.last_notify_at = Instant::now();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_notify {
+                    let _ = events_tx.send(());
+                }
+            });
+
+            if let Err(err) = self
+                .audio_loopback
+                .start_stream(on_chunk, Arc::clone(&stop_flag))
+            {
+                let _ = self.stop_audio_listen_sessions(Some(&session_id), None);
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+            }
+        }
+
+        let _ = self.events_tx.send(());
+
+        let cleanup = Arc::new(AudioListenCleanupGuard {
+            session_id: session_id.clone(),
+            audio_listen: Arc::clone(&self.audio_listen),
+            events_tx: self.events_tx.clone(),
+        });
+
+        let stream = futures_util::stream::unfold(
+            (rx, cancel_token, cleanup),
+            |(mut rx, cancel_token, cleanup)| async move {
+                loop {
+                    tokio::select! {
+                        _ = cancel_token.cancelled() => return None,
+                        msg = rx.recv() => {
+                            match msg {
+                                Ok(frame) => {
+                                    return Some((
+                                        Ok::<Bytes, AppError>(Bytes::from(frame.as_slice().to_vec())),
+                                        (rx, cancel_token, cleanup),
+                                    ));
+                                }
+                                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(broadcast::error::RecvError::Closed) => return None,
+                            }
+                        }
+                    }
+                }
+            },
+        );
+
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(
+                "x-lanbeam-sample-rate",
+                AUDIO_LISTEN_SAMPLE_RATE_HZ.to_string(),
+            )
+            .header("x-lanbeam-channels", AUDIO_LISTEN_CHANNELS.to_string())
+            .header("x-lanbeam-bits", AUDIO_LISTEN_BITS_PER_SAMPLE.to_string())
+            .header("x-lanbeam-session-id", session_id)
+            .body(Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    }
+}
+
+struct LoopbackThreadExitGuard {
+    stop_flag: Arc<AtomicBool>,
+    audio_listen: Arc<StdMutex<AudioListenState>>,
+    events_tx: broadcast::Sender<()>,
+}
+
+impl Drop for LoopbackThreadExitGuard {
+    fn drop(&mut self) {
+        if self.stop_flag.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut tokens = Vec::new();
+        let had_sessions = if let Ok(mut guard) = self.audio_listen.lock() {
+            let had = !guard.sessions.is_empty();
+            for (_, entry) in guard.sessions.drain() {
+                tokens.push(entry.cancel);
+            }
+            guard.vu_level = 0.0;
+            guard.stop_flag = None;
+            had
+        } else {
+            false
+        };
+        for tok in tokens {
+            tok.cancel();
+        }
+        if had_sessions {
+            let _ = self.events_tx.send(());
+        }
+    }
+}
+
+struct AudioListenCleanupGuard {
+    session_id: String,
+    audio_listen: Arc<StdMutex<AudioListenState>>,
+    events_tx: broadcast::Sender<()>,
+}
+
+impl Drop for AudioListenCleanupGuard {
+    fn drop(&mut self) {
+        let mut stop_flag_to_set: Option<Arc<AtomicBool>> = None;
+        let removed = if let Ok(mut guard) = self.audio_listen.lock() {
+            let had = guard.sessions.remove(&self.session_id).is_some();
+            if guard.sessions.is_empty() {
+                guard.vu_level = 0.0;
+                stop_flag_to_set = guard.stop_flag.take();
+            }
+            had
+        } else {
+            false
+        };
+        if let Some(flag) = stop_flag_to_set {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if removed {
+            let _ = self.events_tx.send(());
+        }
     }
 }
 

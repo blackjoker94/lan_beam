@@ -195,6 +195,7 @@ async fn capture_routes_enforce_auth_privacy_png_peek_cam_mjpeg_and_mic() {
         allow_lan_mic: true,
         allow_lan_cam: true,
         monitor_mic_locally: false,
+        allow_pc_audio_listen: true,
     });
     assert!(bridge.active_peeks_snapshot().is_empty());
 

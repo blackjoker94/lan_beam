@@ -11,11 +11,15 @@ use crate::core::error::AppResult;
 use crate::core::network::capture_routes::CaptureBridge;
 use crate::core::network::https_wss_server::HttpsWssServer;
 use crate::core::network::udp_mic_listener::{IncomingUdpMicChunk, UdpMicListener};
+use crate::core::platform::audio_loopback_win::{
+    PcAudioLoopbackService, SyntheticAudioLoopbackService,
+};
 use crate::core::platform::audio_render_win::LanMicAudioSink;
 use crate::core::platform::screen_capture_win::{DisplayInfo, ScreenCaptureService};
 use crate::core::protocol::constants::{
-    EVENT_CAPTURE_CAM_STOP, EVENT_CAPTURE_MIC_READY, EVENT_CAPTURE_MIC_REQ, EVENT_CAPTURE_MIC_STOP,
-    EVENT_CAPTURE_STATE, MIC_CHANNELS, MIC_SAMPLE_RATE_HZ,
+    EVENT_CAPTURE_AUDIO_STOP, EVENT_CAPTURE_CAM_STOP, EVENT_CAPTURE_MIC_READY,
+    EVENT_CAPTURE_MIC_REQ, EVENT_CAPTURE_MIC_STOP, EVENT_CAPTURE_STATE, MIC_CHANNELS,
+    MIC_SAMPLE_RATE_HZ,
 };
 use crate::core::protocol::wire_envelope::WireEnvelope;
 use crate::core::security::hmac_verifier::generate_nonce;
@@ -51,7 +55,27 @@ impl CaptureService {
         server: Arc<RwLock<Option<Arc<HttpsWssServer>>>>,
         peer_ctx: Arc<dyn CapturePeerContext>,
     ) -> Self {
-        let bridge = Arc::new(CaptureBridge::new(screen_capture, mic_sink));
+        Self::with_audio_loopback(
+            screen_capture,
+            mic_sink,
+            Arc::new(SyntheticAudioLoopbackService::new()),
+            server,
+            peer_ctx,
+        )
+    }
+
+    pub fn with_audio_loopback(
+        screen_capture: Arc<dyn ScreenCaptureService>,
+        mic_sink: Arc<dyn LanMicAudioSink>,
+        audio_loopback: Arc<dyn PcAudioLoopbackService>,
+        server: Arc<RwLock<Option<Arc<HttpsWssServer>>>>,
+        peer_ctx: Arc<dyn CapturePeerContext>,
+    ) -> Self {
+        let bridge = Arc::new(CaptureBridge::with_audio_loopback(
+            screen_capture,
+            mic_sink,
+            audio_loopback,
+        ));
         let resolver_ctx = Arc::clone(&peer_ctx);
         bridge.set_peer_name_resolver(Arc::new(move |id| resolver_ctx.resolve_peer_name(id)));
 
@@ -124,6 +148,7 @@ impl CaptureService {
                 active_peeks: bridge.active_peeks_snapshot(),
                 mic: bridge.mic_status_snapshot(udp_mic.bound_port()),
                 cam: bridge.cam_status_snapshot(),
+                audio_listen: bridge.audio_listen_status_snapshot(),
             });
             loop {
                 tokio::select! {
@@ -139,6 +164,7 @@ impl CaptureService {
                             active_peeks: bridge.active_peeks_snapshot(),
                             mic: bridge.mic_status_snapshot(udp_mic.bound_port()),
                             cam: bridge.cam_status_snapshot(),
+                            audio_listen: bridge.audio_listen_status_snapshot(),
                         });
                     }
                 }
@@ -174,6 +200,11 @@ impl CaptureService {
         self.peer_ctx.save_capture_settings(settings)?;
         let prev_mic_peer = self.bridge.active_mic_peer_id();
         let prev_cam_peer = self.bridge.active_cam_peer_id();
+        let stopped_audio = if !settings.allow_pc_audio_listen {
+            self.bridge.stop_audio_listen_sessions(None, None)
+        } else {
+            Vec::new()
+        };
         self.bridge.apply_settings(settings);
 
         if !settings.allow_lan_mic {
@@ -189,9 +220,20 @@ impl CaptureService {
                     .await;
             }
         }
+        for (sess_id, peer_id) in stopped_audio {
+            self.send_audio_stop_event(&peer_id, &sess_id).await;
+        }
 
         self.broadcast_capture_state(settings).await;
         Ok(self.publish_snapshot())
+    }
+
+    pub async fn stop_pc_audio_listen(&self, session_id: Option<&str>) -> CaptureSnapshot {
+        let stopped = self.bridge.stop_audio_listen_sessions(session_id, None);
+        for (sess_id, peer_id) in stopped {
+            self.send_audio_stop_event(&peer_id, &sess_id).await;
+        }
+        self.publish_snapshot()
     }
 
     pub fn stop_peek_session(&self, session_id: &str) -> CaptureSnapshot {
@@ -285,6 +327,20 @@ impl CaptureService {
         }
     }
 
+    async fn send_audio_stop_event(&self, peer_device_id: &str, session_id: &str) {
+        if let Some(server) = self.server.read().await.clone() {
+            let mut payload = Map::new();
+            payload.insert("sessionId".to_string(), json!(session_id));
+            let env = WireEnvelope::new(
+                Uuid::new_v4().to_string(),
+                EVENT_CAPTURE_AUDIO_STOP,
+                now_ms(),
+                payload,
+            );
+            let _ = server.send_to_client(peer_device_id, &env).await;
+        }
+    }
+
     async fn broadcast_capture_state(&self, settings: CaptureSettings) {
         if let Some(server) = self.server.read().await.clone() {
             let mut payload = Map::new();
@@ -294,6 +350,10 @@ impl CaptureService {
             );
             payload.insert("allowLanMic".to_string(), json!(settings.allow_lan_mic));
             payload.insert("allowLanCam".to_string(), json!(settings.allow_lan_cam));
+            payload.insert(
+                "allowPcAudioListen".to_string(),
+                json!(settings.allow_pc_audio_listen),
+            );
             let env = WireEnvelope::new(
                 Uuid::new_v4().to_string(),
                 EVENT_CAPTURE_STATE,
@@ -312,6 +372,7 @@ impl CaptureService {
             active_peeks: self.bridge.active_peeks_snapshot(),
             mic: self.bridge.mic_status_snapshot(self.udp_mic.bound_port()),
             cam: self.bridge.cam_status_snapshot(),
+            audio_listen: self.bridge.audio_listen_status_snapshot(),
         };
         let _ = self.snapshot_tx.send(snap.clone());
         snap

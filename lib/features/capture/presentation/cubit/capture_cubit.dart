@@ -13,6 +13,7 @@ class CaptureCubit extends Cubit<CaptureState> {
   final CaptureRepo _repo;
   StreamSubscription<Uint8List>? _peekSub;
   StreamSubscription<double>? _micVuSub;
+  StreamSubscription<double>? _pcAudioVuSub;
   StreamSubscription<int>? _camSub;
   StreamSubscription<CaptureStreamStoppedEvent>? _stoppedSub;
 
@@ -29,6 +30,13 @@ class CaptureCubit extends Cubit<CaptureState> {
       final cur = state;
       if (cur is CaptureLoaded && cur.micActive) {
         emit(cur.copyWith(micVuLevel: level));
+      }
+    });
+    _pcAudioVuSub = _repo.pcAudioVuLevelStream.listen((level) {
+      if (isClosed) return;
+      final cur = state;
+      if (cur is CaptureLoaded && cur.pcAudioActive) {
+        emit(cur.copyWith(pcAudioVuLevel: level));
       }
     });
     _camSub = _repo.camFramesSentStream.listen((count) {
@@ -56,6 +64,14 @@ class CaptureCubit extends Cubit<CaptureState> {
           );
         case CaptureStreamKind.cam:
           emit(cleared.copyWith(camActive: false, actionMessage: event.reason));
+        case CaptureStreamKind.pcAudio:
+          emit(
+            cleared.copyWith(
+              pcAudioActive: false,
+              pcAudioVuLevel: 0.0,
+              actionMessage: event.reason,
+            ),
+          );
       }
     });
   }
@@ -65,8 +81,9 @@ class CaptureCubit extends Cubit<CaptureState> {
   Future<void> syncActivePeer(String? peerDeviceId) async {
     final cur = state;
     if (cur is! CaptureLoaded) return;
-    if (peerDeviceId == null || cur.peerDeviceId == peerDeviceId) return;
+    if (cur.peerDeviceId == peerDeviceId) return;
     if (cur.isPeeking) await _repo.stopScreenPeek();
+    if (cur.pcAudioActive) await _repo.stopPcAudioListen();
     if (cur.micActive) await _repo.stopLanMic();
     if (cur.camActive) await _repo.stopLanCam();
     if (isClosed) return;
@@ -96,13 +113,22 @@ class CaptureCubit extends Cubit<CaptureState> {
       case ApiSuccess(:final data):
         final primary = data.where((d) => d.isPrimary).firstOrNull;
         final selected = primary?.id ?? data.firstOrNull?.id;
-        emit(
-          CaptureLoaded(
-            peerDeviceId: peerDeviceId,
-            displays: data,
-            selectedDisplayId: selected,
-          ),
-        );
+        final cur = state;
+        if (cur is CaptureLoaded && cur.peerDeviceId == peerDeviceId) {
+          emit(
+            cur
+                .copyWith(clearMessages: true)
+                .copyWith(displays: data, selectedDisplayId: selected),
+          );
+        } else {
+          emit(
+            CaptureLoaded(
+              peerDeviceId: peerDeviceId,
+              displays: data,
+              selectedDisplayId: selected,
+            ),
+          );
+        }
     }
   }
 
@@ -321,6 +347,69 @@ class CaptureCubit extends Cubit<CaptureState> {
     }
   }
 
+  Future<void> togglePcAudioListen([String? peerDeviceId]) async {
+    final cur = state;
+    if (cur is CaptureLoaded && cur.pcAudioActive) {
+      await _repo.stopPcAudioListen();
+      if (isClosed) return;
+      final latest = state;
+      if (latest is CaptureLoaded) {
+        emit(
+          latest
+              .copyWith(clearMessages: true)
+              .copyWith(
+                pcAudioActive: false,
+                pcAudioVuLevel: 0.0,
+                actionMessage: 'Private Listening stopped',
+              ),
+        );
+      }
+      return;
+    }
+
+    if (peerDeviceId == null || peerDeviceId.isEmpty) return;
+    final res = await _repo.startPcAudioListen(peerDeviceId);
+    if (isClosed) return;
+    final latest = state;
+    final base = latest is CaptureLoaded
+        ? latest
+        : CaptureLoaded(peerDeviceId: peerDeviceId);
+    switch (res) {
+      case ApiFailure(:final failure):
+        emit(
+          base
+              .copyWith(clearMessages: true)
+              .copyWith(pcAudioActive: false, actionError: failure.message),
+        );
+      case ApiSuccess():
+        emit(
+          base
+              .copyWith(clearMessages: true)
+              .copyWith(
+                pcAudioActive: true,
+                actionMessage: 'Private Listening live (48 kHz Stereo)',
+              ),
+        );
+    }
+  }
+
+  Future<void> setPcAudioGain(double gain, [String? peerDeviceId]) async {
+    final clamped = gain.clamp(0.0, 1.0);
+    await _repo.setPcAudioGain(clamped);
+    if (isClosed) return;
+    final cur = state;
+    if (cur is CaptureLoaded) {
+      emit(cur.copyWith(pcAudioGain: clamped));
+    } else if (cur is CaptureIdle) {
+      emit(
+        CaptureLoaded(
+          peerDeviceId: peerDeviceId ?? '',
+          pcAudioGain: clamped,
+        ),
+      );
+    }
+  }
+
   Future<void> openLastScreenshot() async {
     final cur = state;
     if (cur is! CaptureLoaded || cur.latestSavedPath == null) return;
@@ -342,9 +431,11 @@ class CaptureCubit extends Cubit<CaptureState> {
   Future<void> close() async {
     await _peekSub?.cancel();
     await _micVuSub?.cancel();
+    await _pcAudioVuSub?.cancel();
     await _camSub?.cancel();
     await _stoppedSub?.cancel();
     await _repo.stopScreenPeek();
+    await _repo.stopPcAudioListen();
     await _repo.stopLanMic();
     await _repo.stopLanCam();
     return super.close();

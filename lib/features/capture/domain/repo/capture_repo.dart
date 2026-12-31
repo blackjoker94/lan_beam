@@ -8,6 +8,7 @@ import '../entity/capture_models.dart';
 abstract interface class CaptureRepo {
   Stream<Uint8List> get peekFrameStream;
   Stream<double> get micVuLevelStream;
+  Stream<double> get pcAudioVuLevelStream;
   Stream<int> get camFramesSentStream;
   Stream<CaptureStreamStoppedEvent> get streamStoppedStream;
 
@@ -33,6 +34,10 @@ abstract interface class CaptureRepo {
     bool useFrontCamera,
   });
   Future<void> stopLanCam();
+
+  Future<ApiResult<void>> startPcAudioListen(String peerDeviceId);
+  Future<void> setPcAudioGain(double gain);
+  Future<void> stopPcAudioListen();
 
   Future<ApiResult<void>> openSavedScreenshot(String path);
   Future<void> dispose();

@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::SeekFrom;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -12,7 +15,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
@@ -20,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::core::error::{AppError, AppResult};
 use crate::core::platform::file_transfer_win::infer_mime_type_from_name;
 use crate::core::protocol::constants::{TRANSFER_TICKET_TTL_SECS, TRANSFER_UPLOAD_SLOT_TTL_SECS};
-use crate::core::security::path_sanitizer::resolve_safe_target_path;
+use crate::core::security::path_sanitizer::resolve_safe_relative_target_path;
 
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(120);
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
@@ -37,6 +40,8 @@ pub struct ServerTransferProgressEvent {
     pub total_bytes: u64,
     pub is_completed: bool,
     pub is_cancelled: bool,
+    pub is_paused: bool,
+    pub resumable: bool,
     pub is_error: bool,
     pub error_message: Option<String>,
     pub saved_path: Option<PathBuf>,
@@ -49,10 +54,28 @@ pub struct UploadSlot {
     pub transfer_id: String,
     pub expected_device_id: String,
     pub file_name: String,
+    pub relative_path: Option<String>,
     pub expected_size_bytes: u64,
     pub download_root: PathBuf,
+    pub resumable: bool,
+    pub resume_offset: u64,
+    pub existing_part_path: Option<PathBuf>,
+    pub existing_target_path: Option<PathBuf>,
     pub expires_at: Instant,
     pub cancel_token: CancellationToken,
+}
+
+#[derive(Debug, Clone)]
+struct ResumablePartRecord {
+    transfer_id: String,
+    peer_device_id: String,
+    file_name: String,
+    relative_path: Option<String>,
+    expected_size_bytes: u64,
+    download_root: PathBuf,
+    part_path: PathBuf,
+    target_path: PathBuf,
+    expires_at: Instant,
 }
 
 #[derive(Clone)]
@@ -86,10 +109,13 @@ impl fmt::Debug for DownloadTicket {
 pub struct UploadQuery {
     #[serde(alias = "fileId")]
     pub transfer_id: String,
+    #[serde(default)]
+    pub offset: Option<u64>,
 }
 
 struct BridgeInner {
     upload_slots: HashMap<String, UploadSlot>,
+    resumable_parts: HashMap<String, ResumablePartRecord>,
     download_tickets: HashMap<String, DownloadTicket>,
     consumed_tickets: HashSet<String>,
     active_cancellations: HashMap<String, CancellationToken>,
@@ -118,6 +144,7 @@ impl FileTransferBridge {
         Self {
             inner: Mutex::new(BridgeInner {
                 upload_slots: HashMap::new(),
+                resumable_parts: HashMap::new(),
                 download_tickets: HashMap::new(),
                 consumed_tickets: HashSet::new(),
                 active_cancellations: HashMap::new(),
@@ -139,13 +166,43 @@ impl FileTransferBridge {
         expected_size_bytes: u64,
         download_root: PathBuf,
     ) -> CancellationToken {
+        self.authorize_upload_with_options(
+            transfer_id,
+            expected_device_id,
+            file_name,
+            None,
+            expected_size_bytes,
+            download_root,
+            false,
+        )
+        .await
+    }
+
+    /// Registers an authorized upload slot with optional relative folder tree and
+    /// resumable `.lanbeam.part` retention on stream drop.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn authorize_upload_with_options(
+        &self,
+        transfer_id: String,
+        expected_device_id: String,
+        file_name: String,
+        relative_path: Option<String>,
+        expected_size_bytes: u64,
+        download_root: PathBuf,
+        resumable: bool,
+    ) -> CancellationToken {
         let token = CancellationToken::new();
         let slot = UploadSlot {
             transfer_id: transfer_id.clone(),
             expected_device_id,
             file_name,
+            relative_path,
             expected_size_bytes,
             download_root,
+            resumable,
+            resume_offset: 0,
+            existing_part_path: None,
+            existing_target_path: None,
             expires_at: Instant::now() + Duration::from_secs(TRANSFER_UPLOAD_SLOT_TTL_SECS),
             cancel_token: token.clone(),
         };
@@ -156,6 +213,73 @@ impl FileTransferBridge {
             .active_cancellations
             .insert(transfer_id, token.clone());
         token
+    }
+
+    /// Re-authorizes a paused resumable upload slot from its verified on-disk `.lanbeam.part` size.
+    /// Idempotent: if called again before the client connects, refreshes the existing slot.
+    pub async fn prepare_resume_upload(
+        &self,
+        transfer_id: &str,
+        peer_device_id: &str,
+    ) -> Option<(u64, CancellationToken)> {
+        let rec = {
+            let mut guard = self.inner.lock().await;
+            purge_expired_locked(&mut guard);
+            if let Some(existing) = guard.resumable_parts.get(transfer_id) {
+                if existing.peer_device_id != peer_device_id {
+                    return None;
+                }
+                guard.resumable_parts.remove(transfer_id)?
+            } else {
+                let slot = guard.upload_slots.get(transfer_id)?;
+                if !slot.resumable
+                    || slot.expected_device_id != peer_device_id
+                    || slot.existing_part_path.is_none()
+                    || slot.existing_target_path.is_none()
+                {
+                    return None;
+                }
+                let removed = guard.upload_slots.remove(transfer_id)?;
+                ResumablePartRecord {
+                    transfer_id: removed.transfer_id,
+                    peer_device_id: removed.expected_device_id,
+                    file_name: removed.file_name,
+                    relative_path: removed.relative_path,
+                    expected_size_bytes: removed.expected_size_bytes,
+                    download_root: removed.download_root,
+                    part_path: removed.existing_part_path?,
+                    target_path: removed.existing_target_path?,
+                    expires_at: Instant::now() + Duration::from_secs(TRANSFER_UPLOAD_SLOT_TTL_SECS),
+                }
+            }
+        };
+        let meta = tokio::fs::metadata(&rec.part_path).await.ok()?;
+        let actual_len = meta.len();
+        if actual_len > rec.expected_size_bytes {
+            let _ = tokio::fs::remove_file(&rec.part_path).await;
+            return None;
+        }
+        let token = CancellationToken::new();
+        let slot = UploadSlot {
+            transfer_id: rec.transfer_id.clone(),
+            expected_device_id: rec.peer_device_id,
+            file_name: rec.file_name,
+            relative_path: rec.relative_path,
+            expected_size_bytes: rec.expected_size_bytes,
+            download_root: rec.download_root,
+            resumable: true,
+            resume_offset: actual_len,
+            existing_part_path: Some(rec.part_path),
+            existing_target_path: Some(rec.target_path),
+            expires_at: Instant::now() + Duration::from_secs(TRANSFER_UPLOAD_SLOT_TTL_SECS),
+            cancel_token: token.clone(),
+        };
+        let mut guard = self.inner.lock().await;
+        guard.upload_slots.insert(rec.transfer_id.clone(), slot);
+        guard
+            .active_cancellations
+            .insert(rec.transfer_id, token.clone());
+        Some((actual_len, token))
     }
 
     /// Registers a single-use, device-scoped download ticket for an outbound file.
@@ -191,29 +315,46 @@ impl FileTransferBridge {
         token
     }
 
-    /// Cancels an active or queued upload/download slot by `transfer_id`.
+    /// Cancels an active, queued, or paused resumable transfer slot by `transfer_id`.
+    /// Always deletes any retained `.lanbeam.part` file on explicit cancel.
     pub async fn cancel_transfer(&self, transfer_id: &str) -> bool {
-        let mut guard = self.inner.lock().await;
-        let mut found = false;
-        if let Some(tok) = guard.active_cancellations.remove(transfer_id) {
-            tok.cancel();
-            found = true;
-        }
-        if let Some(slot) = guard.upload_slots.remove(transfer_id) {
-            slot.cancel_token.cancel();
-            found = true;
-        }
-        let matching_tickets: Vec<String> = guard
-            .download_tickets
-            .iter()
-            .filter(|(_, entry)| entry.transfer_id == transfer_id)
-            .map(|(ticket, _)| ticket.clone())
-            .collect();
-        for t in matching_tickets {
-            if let Some(entry) = guard.download_tickets.remove(&t) {
-                entry.cancel_token.cancel();
+        let (found, part_to_delete) = {
+            let mut guard = self.inner.lock().await;
+            let mut found = false;
+            if let Some(tok) = guard.active_cancellations.remove(transfer_id) {
+                tok.cancel();
                 found = true;
             }
+            let mut part = guard
+                .resumable_parts
+                .remove(transfer_id)
+                .map(|r| r.part_path);
+            if let Some(slot) = guard.upload_slots.remove(transfer_id) {
+                slot.cancel_token.cancel();
+                if part.is_none() {
+                    part = slot.existing_part_path;
+                }
+                found = true;
+            }
+            if part.is_some() {
+                found = true;
+            }
+            let matching_tickets: Vec<String> = guard
+                .download_tickets
+                .iter()
+                .filter(|(_, entry)| entry.transfer_id == transfer_id)
+                .map(|(ticket, _)| ticket.clone())
+                .collect();
+            for t in matching_tickets {
+                if let Some(entry) = guard.download_tickets.remove(&t) {
+                    entry.cancel_token.cancel();
+                    found = true;
+                }
+            }
+            (found, part)
+        };
+        if let Some(path) = part_to_delete {
+            let _ = tokio::fs::remove_file(path).await;
         }
         found
     }
@@ -252,19 +393,38 @@ impl FileTransferBridge {
             }
         };
 
-        // Require exact Content-Length matching the authorized offer size.
+        // Validate resume offset (defaults to 0).
+        let requested_offset = query
+            .offset
+            .or_else(|| {
+                headers
+                    .get("x-lanbeam-offset")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+            })
+            .unwrap_or(0);
+        if requested_offset != slot.resume_offset {
+            self.finish_cancellation_slot(&transfer_id).await;
+            return json_error(
+                StatusCode::CONFLICT,
+                "Upload offset does not match authorized resume offset.",
+            );
+        }
+
+        let expected_remaining = slot.expected_size_bytes.saturating_sub(requested_offset);
+        // Require exact Content-Length matching the remaining authorized bytes.
         let content_length = headers
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok());
         match content_length {
-            Some(len) if len == slot.expected_size_bytes => {}
+            Some(len) if len == expected_remaining => {}
             Some(_) => {
                 self.finish_cancellation_slot(&transfer_id).await;
                 self.emit_error(
                     &transfer_id,
                     peer_device_id,
-                    0,
+                    requested_offset,
                     slot.expected_size_bytes,
                     "Content-Length does not match authorized file size.",
                 );
@@ -279,60 +439,117 @@ impl FileTransferBridge {
             }
         }
 
-        if let Err(err) = tokio::fs::create_dir_all(&slot.download_root).await {
-            self.finish_cancellation_slot(&transfer_id).await;
-            let msg = format!("Failed to prepare download folder: {err}");
-            self.emit_error(
-                &transfer_id,
-                peer_device_id,
-                0,
-                slot.expected_size_bytes,
-                &msg,
-            );
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
-        }
-
-        let safe_target = match resolve_safe_target_path(&slot.download_root, &slot.file_name) {
-            Ok(t) => t,
-            Err(err) => {
+        let (resolved_file_name, part_path, target_path, file) = if requested_offset > 0 {
+            let (Some(existing_part), Some(existing_target)) = (
+                slot.existing_part_path.clone(),
+                slot.existing_target_path.clone(),
+            ) else {
                 self.finish_cancellation_slot(&transfer_id).await;
-                let msg = err.to_string();
-                self.emit_error(
-                    &transfer_id,
-                    peer_device_id,
-                    0,
-                    slot.expected_size_bytes,
-                    &msg,
+                return json_error(
+                    StatusCode::CONFLICT,
+                    "Missing resumable partial file metadata.",
                 );
-                return json_error(StatusCode::BAD_REQUEST, &msg);
-            }
-        };
-
-        let file = match tokio::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&safe_target.part_path)
-            .await
-        {
-            Ok(f) => f,
-            Err(err) => {
+            };
+            let mut f = match tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&existing_part)
+                .await
+            {
+                Ok(f) => f,
+                Err(err) => {
+                    self.finish_cancellation_slot(&transfer_id).await;
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        &format!("Failed to reopen partial file: {err}"),
+                    );
+                }
+            };
+            let meta_len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+            if meta_len != requested_offset {
                 self.finish_cancellation_slot(&transfer_id).await;
-                let msg = format!("Failed to create temporary transfer file: {err}");
-                self.emit_error(
-                    &transfer_id,
-                    peer_device_id,
-                    0,
-                    slot.expected_size_bytes,
-                    &msg,
+                return json_error(
+                    StatusCode::CONFLICT,
+                    "Partial file size changed before resume.",
                 );
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
             }
+            if let Err(err) = f.seek(SeekFrom::Start(requested_offset)).await {
+                self.finish_cancellation_slot(&transfer_id).await;
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("Failed to seek partial file: {err}"),
+                );
+            }
+            (slot.file_name.clone(), existing_part, existing_target, f)
+        } else {
+            let safe_target = match resolve_safe_relative_target_path(
+                &slot.download_root,
+                slot.relative_path.as_deref(),
+                &slot.file_name,
+            ) {
+                Ok(t) => t,
+                Err(err) => {
+                    self.finish_cancellation_slot(&transfer_id).await;
+                    let msg = err.to_string();
+                    self.emit_error(
+                        &transfer_id,
+                        peer_device_id,
+                        0,
+                        slot.expected_size_bytes,
+                        &msg,
+                    );
+                    return json_error(StatusCode::BAD_REQUEST, &msg);
+                }
+            };
+            if let Some(parent) = safe_target.part_path.parent() {
+                if let Err(err) = tokio::fs::create_dir_all(parent).await {
+                    self.finish_cancellation_slot(&transfer_id).await;
+                    let msg = format!("Failed to prepare download folder: {err}");
+                    self.emit_error(
+                        &transfer_id,
+                        peer_device_id,
+                        0,
+                        slot.expected_size_bytes,
+                        &msg,
+                    );
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
+                }
+            }
+            let f = match tokio::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&safe_target.part_path)
+                .await
+            {
+                Ok(f) => f,
+                Err(err) => {
+                    self.finish_cancellation_slot(&transfer_id).await;
+                    let msg = format!("Failed to create temporary transfer file: {err}");
+                    self.emit_error(
+                        &transfer_id,
+                        peer_device_id,
+                        0,
+                        slot.expected_size_bytes,
+                        &msg,
+                    );
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
+                }
+            };
+            (
+                safe_target.file_name,
+                safe_target.part_path,
+                safe_target.target_path,
+                f,
+            )
         };
 
         let mut writer = BufWriter::with_capacity(STREAM_IO_BUFFER_BYTES, file);
-        let mut hasher = Sha256::new();
+        let mut hasher = if requested_offset == 0 {
+            Some(Sha256::new())
+        } else {
+            None
+        };
         let mut stream = body.into_data_stream();
-        let mut bytes_written: u64 = 0;
+        let mut bytes_written: u64 = requested_offset;
         let mut last_emit = Instant::now() - PROGRESS_THROTTLE;
 
         enum StreamOutcome {
@@ -361,7 +578,9 @@ impl FileTransferBridge {
                             if let Err(err) = writer.write_all(&chunk).await {
                                 break StreamOutcome::WriteErr(err.to_string());
                             }
-                            hasher.update(&chunk);
+                            if let Some(h) = hasher.as_mut() {
+                                h.update(&chunk);
+                            }
                             bytes_written = next_total;
 
                             if last_emit.elapsed() >= PROGRESS_THROTTLE
@@ -375,6 +594,8 @@ impl FileTransferBridge {
                                     total_bytes: slot.expected_size_bytes,
                                     is_completed: false,
                                     is_cancelled: false,
+                                    is_paused: false,
+                                    resumable: slot.resumable,
                                     is_error: false,
                                     error_message: None,
                                     saved_path: None,
@@ -394,7 +615,7 @@ impl FileTransferBridge {
             StreamOutcome::Ok if bytes_written == slot.expected_size_bytes => {
                 if let Err(err) = writer.flush().await {
                     drop(writer);
-                    let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                    let _ = tokio::fs::remove_file(&part_path).await;
                     self.finish_cancellation_slot(&transfer_id).await;
                     let msg = format!("Failed to flush file: {err}");
                     self.emit_error(
@@ -408,7 +629,7 @@ impl FileTransferBridge {
                 }
                 if let Err(err) = writer.shutdown().await {
                     drop(writer);
-                    let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                    let _ = tokio::fs::remove_file(&part_path).await;
                     self.finish_cancellation_slot(&transfer_id).await;
                     let msg = format!("Failed to finalize file handle: {err}");
                     self.emit_error(
@@ -422,10 +643,28 @@ impl FileTransferBridge {
                 }
                 drop(writer);
 
-                if let Err(err) =
-                    tokio::fs::rename(&safe_target.part_path, &safe_target.target_path).await
-                {
-                    let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                let sha256_hex = match hasher {
+                    Some(h) => hex::encode(h.finalize()),
+                    None => match compute_file_sha256(&part_path).await {
+                        Ok(d) => d,
+                        Err(err) => {
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            self.finish_cancellation_slot(&transfer_id).await;
+                            let msg = format!("Failed to verify resumed file hash: {err}");
+                            self.emit_error(
+                                &transfer_id,
+                                peer_device_id,
+                                bytes_written,
+                                slot.expected_size_bytes,
+                                &msg,
+                            );
+                            return json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
+                        }
+                    },
+                };
+
+                if let Err(err) = tokio::fs::rename(&part_path, &target_path).await {
+                    let _ = tokio::fs::remove_file(&part_path).await;
                     self.finish_cancellation_slot(&transfer_id).await;
                     let msg = format!("Failed to move completed file into destination: {err}");
                     self.emit_error(
@@ -438,7 +677,6 @@ impl FileTransferBridge {
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
                 }
 
-                let sha256_hex = hex::encode(hasher.finalize());
                 self.finish_cancellation_slot(&transfer_id).await;
                 let _ = self.events_tx.send(ServerTransferProgressEvent {
                     transfer_id: transfer_id.clone(),
@@ -447,24 +685,68 @@ impl FileTransferBridge {
                     total_bytes: slot.expected_size_bytes,
                     is_completed: true,
                     is_cancelled: false,
+                    is_paused: false,
+                    resumable: false,
                     is_error: false,
                     error_message: None,
-                    saved_path: Some(safe_target.target_path.clone()),
-                    saved_file_name: Some(safe_target.file_name.clone()),
+                    saved_path: Some(target_path),
+                    saved_file_name: Some(resolved_file_name.clone()),
                     sha256_hex: Some(sha256_hex.clone()),
                 });
 
                 json_ok(json!({
                     "ok": true,
                     "transferId": transfer_id,
-                    "fileName": safe_target.file_name,
+                    "fileName": resolved_file_name,
                     "sizeBytes": bytes_written,
                     "sha256": sha256_hex,
                 }))
             }
             StreamOutcome::Ok => {
+                if slot.resumable && bytes_written > 0 && bytes_written < slot.expected_size_bytes {
+                    let _ = writer.flush().await;
+                    drop(writer);
+                    self.save_resumable_part(ResumablePartRecord {
+                        transfer_id: transfer_id.clone(),
+                        peer_device_id: peer_device_id.to_string(),
+                        file_name: resolved_file_name,
+                        relative_path: slot.relative_path,
+                        expected_size_bytes: slot.expected_size_bytes,
+                        download_root: slot.download_root,
+                        part_path,
+                        target_path,
+                        expires_at: Instant::now()
+                            + Duration::from_secs(TRANSFER_UPLOAD_SLOT_TTL_SECS),
+                    })
+                    .await;
+                    self.finish_cancellation_slot(&transfer_id).await;
+                    let _ = self.events_tx.send(ServerTransferProgressEvent {
+                        transfer_id,
+                        peer_device_id: peer_device_id.to_string(),
+                        bytes_transferred: bytes_written,
+                        total_bytes: slot.expected_size_bytes,
+                        is_completed: false,
+                        is_cancelled: false,
+                        is_paused: true,
+                        resumable: true,
+                        is_error: false,
+                        error_message: Some("Interrupted — ready to resume".into()),
+                        saved_path: None,
+                        saved_file_name: None,
+                        sha256_hex: None,
+                    });
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "resumable": true,
+                            "bytesReceived": bytes_written,
+                            "error": "Upload stream interrupted; partial file preserved for resume."
+                        })),
+                    )
+                        .into_response();
+                }
                 drop(writer);
-                let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                let _ = tokio::fs::remove_file(&part_path).await;
                 self.finish_cancellation_slot(&transfer_id).await;
                 let msg = "Upload stream ended before Content-Length bytes were received.";
                 self.emit_error(
@@ -478,7 +760,7 @@ impl FileTransferBridge {
             }
             StreamOutcome::Cancelled => {
                 drop(writer);
-                let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                let _ = tokio::fs::remove_file(&part_path).await;
                 self.finish_cancellation_slot(&transfer_id).await;
                 let _ = self.events_tx.send(ServerTransferProgressEvent {
                     transfer_id,
@@ -487,6 +769,8 @@ impl FileTransferBridge {
                     total_bytes: slot.expected_size_bytes,
                     is_completed: false,
                     is_cancelled: true,
+                    is_paused: false,
+                    resumable: false,
                     is_error: false,
                     error_message: Some("Cancelled".into()),
                     saved_path: None,
@@ -500,7 +784,7 @@ impl FileTransferBridge {
             }
             StreamOutcome::Overflow => {
                 drop(writer);
-                let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                let _ = tokio::fs::remove_file(&part_path).await;
                 self.finish_cancellation_slot(&transfer_id).await;
                 let msg = "Upload exceeded authorized file size.";
                 self.emit_error(
@@ -513,8 +797,51 @@ impl FileTransferBridge {
                 json_error(StatusCode::PAYLOAD_TOO_LARGE, msg)
             }
             StreamOutcome::StreamErr(err) => {
+                if slot.resumable && bytes_written > 0 && bytes_written < slot.expected_size_bytes {
+                    let _ = writer.flush().await;
+                    drop(writer);
+                    self.save_resumable_part(ResumablePartRecord {
+                        transfer_id: transfer_id.clone(),
+                        peer_device_id: peer_device_id.to_string(),
+                        file_name: resolved_file_name,
+                        relative_path: slot.relative_path,
+                        expected_size_bytes: slot.expected_size_bytes,
+                        download_root: slot.download_root,
+                        part_path,
+                        target_path,
+                        expires_at: Instant::now()
+                            + Duration::from_secs(TRANSFER_UPLOAD_SLOT_TTL_SECS),
+                    })
+                    .await;
+                    self.finish_cancellation_slot(&transfer_id).await;
+                    let msg = format!("Interrupted — ready to resume ({err})");
+                    let _ = self.events_tx.send(ServerTransferProgressEvent {
+                        transfer_id,
+                        peer_device_id: peer_device_id.to_string(),
+                        bytes_transferred: bytes_written,
+                        total_bytes: slot.expected_size_bytes,
+                        is_completed: false,
+                        is_cancelled: false,
+                        is_paused: true,
+                        resumable: true,
+                        is_error: false,
+                        error_message: Some(msg.clone()),
+                        saved_path: None,
+                        saved_file_name: None,
+                        sha256_hex: None,
+                    });
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "resumable": true,
+                            "bytesReceived": bytes_written,
+                            "error": msg,
+                        })),
+                    )
+                        .into_response();
+                }
                 drop(writer);
-                let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                let _ = tokio::fs::remove_file(&part_path).await;
                 self.finish_cancellation_slot(&transfer_id).await;
                 let msg = format!("Upload stream error: {err}");
                 self.emit_error(
@@ -528,7 +855,7 @@ impl FileTransferBridge {
             }
             StreamOutcome::WriteErr(err) => {
                 drop(writer);
-                let _ = tokio::fs::remove_file(&safe_target.part_path).await;
+                let _ = tokio::fs::remove_file(&part_path).await;
                 self.finish_cancellation_slot(&transfer_id).await;
                 let msg = format!("Disk write error: {err}");
                 self.emit_error(
@@ -548,7 +875,19 @@ impl FileTransferBridge {
     pub async fn handle_download(
         &self,
         peer_device_id: &str,
+        ticket: AxumPath<String>,
+    ) -> Response {
+        self.handle_download_with_headers(peer_device_id, ticket, HeaderMap::new())
+            .await
+    }
+
+    /// Extended download handler supporting RFC 9110 `Range: bytes=<start>-` for
+    /// resumable downloads (`206 Partial Content`).
+    pub async fn handle_download_with_headers(
+        &self,
+        peer_device_id: &str,
         AxumPath(ticket): AxumPath<String>,
+        headers: HeaderMap,
     ) -> Response {
         let ticket = ticket.trim().to_string();
         if ticket.is_empty() {
@@ -584,7 +923,7 @@ impl FileTransferBridge {
             removed
         };
 
-        let file = match tokio::fs::File::open(&entry.source_path).await {
+        let mut file = match tokio::fs::File::open(&entry.source_path).await {
             Ok(f) => f,
             Err(err) => {
                 self.finish_cancellation_slot(&entry.transfer_id).await;
@@ -601,6 +940,33 @@ impl FileTransferBridge {
         };
 
         let total_bytes = entry.size_bytes;
+        let range_start = headers
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| parse_simple_start_range(s, total_bytes));
+        let (status, start_offset) = match range_start {
+            Some(Ok(offset)) => {
+                if let Err(err) = file.seek(SeekFrom::Start(offset)).await {
+                    self.finish_cancellation_slot(&entry.transfer_id).await;
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &format!("Failed to seek source file: {err}"),
+                    );
+                }
+                (StatusCode::PARTIAL_CONTENT, offset)
+            }
+            Some(Err(())) => {
+                self.finish_cancellation_slot(&entry.transfer_id).await;
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total_bytes}"))
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+            }
+            None => (StatusCode::OK, 0),
+        };
+
+        let remaining_bytes = total_bytes.saturating_sub(start_offset);
         let transfer_id = entry.transfer_id.clone();
         let peer_id = peer_device_id.to_string();
         let cancel_token = entry.cancel_token.clone();
@@ -611,6 +977,7 @@ impl FileTransferBridge {
             reader_stream,
             transfer_id,
             peer_id,
+            start_offset,
             total_bytes,
             cancel_token,
             events_tx,
@@ -619,21 +986,34 @@ impl FileTransferBridge {
         let safe_header_name = entry.file_name.replace(['"', '\r', '\n', '\\'], "_");
         let disposition = format!("attachment; filename=\"{safe_header_name}\"");
 
-        let response = Response::builder()
-            .status(StatusCode::OK)
+        let mut builder = Response::builder()
+            .status(status)
             .header(header::CONTENT_TYPE, entry.mime_type)
-            .header(header::CONTENT_LENGTH, total_bytes.to_string())
+            .header(header::CONTENT_LENGTH, remaining_bytes.to_string())
+            .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_DISPOSITION, disposition)
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(Body::from_stream(tracked_stream));
+            .header(header::CACHE_CONTROL, "no-store");
+        if status == StatusCode::PARTIAL_CONTENT {
+            let end = total_bytes.saturating_sub(1);
+            builder = builder.header(
+                header::CONTENT_RANGE,
+                format!("bytes {start_offset}-{end}/{total_bytes}"),
+            );
+        }
 
-        match response {
+        match builder.body(Body::from_stream(tracked_stream)) {
             Ok(res) => res,
             Err(err) => json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("Failed to build download response: {err}"),
             ),
         }
+    }
+
+    async fn save_resumable_part(&self, rec: ResumablePartRecord) {
+        let mut guard = self.inner.lock().await;
+        purge_expired_locked(&mut guard);
+        guard.resumable_parts.insert(rec.transfer_id.clone(), rec);
     }
 
     async fn finish_cancellation_slot(&self, transfer_id: &str) {
@@ -656,6 +1036,8 @@ impl FileTransferBridge {
             total_bytes,
             is_completed: false,
             is_cancelled: false,
+            is_paused: false,
+            resumable: false,
             is_error: true,
             error_message: Some(message.to_string()),
             saved_path: None,
@@ -665,22 +1047,80 @@ impl FileTransferBridge {
     }
 }
 
+struct DownloadStreamDropGuard {
+    transfer_id: String,
+    peer_device_id: String,
+    total_bytes: u64,
+    bytes_sent: Arc<AtomicU64>,
+    finished_cleanly: Arc<AtomicBool>,
+    events_tx: broadcast::Sender<ServerTransferProgressEvent>,
+}
+
+impl Drop for DownloadStreamDropGuard {
+    fn drop(&mut self) {
+        if self.finished_cleanly.load(Ordering::Relaxed) {
+            return;
+        }
+        let sent = self.bytes_sent.load(Ordering::Relaxed);
+        if sent > 0 && sent < self.total_bytes {
+            let _ = self.events_tx.send(ServerTransferProgressEvent {
+                transfer_id: self.transfer_id.clone(),
+                peer_device_id: self.peer_device_id.clone(),
+                bytes_transferred: sent,
+                total_bytes: self.total_bytes,
+                is_completed: false,
+                is_cancelled: false,
+                is_paused: true,
+                resumable: true,
+                is_error: false,
+                error_message: Some("Interrupted — ready to resume".into()),
+                saved_path: None,
+                saved_file_name: None,
+                sha256_hex: None,
+            });
+        }
+    }
+}
+
 fn async_stream_body(
     reader_stream: ReaderStream<tokio::fs::File>,
     transfer_id: String,
     peer_device_id: String,
+    initial_offset: u64,
     total_bytes: u64,
     cancel_token: CancellationToken,
     events_tx: broadcast::Sender<ServerTransferProgressEvent>,
 ) -> impl futures_util::Stream<Item = AppResult<axum::body::Bytes>> + Send + 'static {
+    let shared_bytes = Arc::new(AtomicU64::new(initial_offset));
+    let finished_cleanly = Arc::new(AtomicBool::new(false));
+    let drop_guard = Arc::new(DownloadStreamDropGuard {
+        transfer_id: transfer_id.clone(),
+        peer_device_id: peer_device_id.clone(),
+        total_bytes,
+        bytes_sent: Arc::clone(&shared_bytes),
+        finished_cleanly: Arc::clone(&finished_cleanly),
+        events_tx: events_tx.clone(),
+    });
+
     futures_util::stream::unfold(
         (
             Some(reader_stream),
-            0u64,
+            initial_offset,
             Instant::now() - PROGRESS_THROTTLE,
             false,
+            shared_bytes,
+            finished_cleanly,
+            drop_guard,
         ),
-        move |(maybe_stream, mut bytes_sent, mut last_emit, finished)| {
+        move |(
+            maybe_stream,
+            mut bytes_sent,
+            mut last_emit,
+            finished,
+            shared_bytes,
+            finished_cleanly,
+            drop_guard,
+        )| {
             let transfer_id = transfer_id.clone();
             let peer_device_id = peer_device_id.clone();
             let cancel_token = cancel_token.clone();
@@ -692,6 +1132,7 @@ fn async_stream_body(
                 let mut stream = maybe_stream?;
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
+                        finished_cleanly.store(true, Ordering::Relaxed);
                         let _ = events_tx.send(ServerTransferProgressEvent {
                             transfer_id,
                             peer_device_id,
@@ -699,6 +1140,8 @@ fn async_stream_body(
                             total_bytes,
                             is_completed: false,
                             is_cancelled: true,
+                            is_paused: false,
+                            resumable: false,
                             is_error: false,
                             error_message: Some("Cancelled".into()),
                             saved_path: None,
@@ -707,7 +1150,15 @@ fn async_stream_body(
                         });
                         Some((
                             Err(AppError::Network("Transfer cancelled.".into())),
-                            (None, bytes_sent, last_emit, true),
+                            (
+                                None,
+                                bytes_sent,
+                                last_emit,
+                                true,
+                                shared_bytes,
+                                finished_cleanly,
+                                drop_guard,
+                            ),
                         ))
                     }
                     next_item = stream.next() => {
@@ -716,6 +1167,7 @@ fn async_stream_body(
                                 bytes_sent = bytes_sent.saturating_add(
                                     u64::try_from(chunk.len()).unwrap_or(0),
                                 );
+                                shared_bytes.store(bytes_sent, Ordering::Relaxed);
                                 if last_emit.elapsed() >= PROGRESS_THROTTLE
                                     || bytes_sent >= total_bytes
                                 {
@@ -727,6 +1179,8 @@ fn async_stream_body(
                                         total_bytes,
                                         is_completed: false,
                                         is_cancelled: false,
+                                        is_paused: false,
+                                        resumable: false,
                                         is_error: false,
                                         error_message: None,
                                         saved_path: None,
@@ -734,9 +1188,21 @@ fn async_stream_body(
                                         sha256_hex: None,
                                     });
                                 }
-                                Some((Ok(chunk), (Some(stream), bytes_sent, last_emit, false)))
+                                Some((
+                                    Ok(chunk),
+                                    (
+                                        Some(stream),
+                                        bytes_sent,
+                                        last_emit,
+                                        false,
+                                        shared_bytes,
+                                        finished_cleanly,
+                                        drop_guard,
+                                    ),
+                                ))
                             }
                             Some(Err(err)) => {
+                                finished_cleanly.store(true, Ordering::Relaxed);
                                 let msg = format!("Read error: {err}");
                                 let _ = events_tx.send(ServerTransferProgressEvent {
                                     transfer_id,
@@ -745,6 +1211,8 @@ fn async_stream_body(
                                     total_bytes,
                                     is_completed: false,
                                     is_cancelled: false,
+                                    is_paused: false,
+                                    resumable: false,
                                     is_error: true,
                                     error_message: Some(msg.clone()),
                                     saved_path: None,
@@ -753,10 +1221,19 @@ fn async_stream_body(
                                 });
                                 Some((
                                     Err(AppError::Storage(msg)),
-                                    (None, bytes_sent, last_emit, true),
+                                    (
+                                        None,
+                                        bytes_sent,
+                                        last_emit,
+                                        true,
+                                        shared_bytes,
+                                        finished_cleanly,
+                                        drop_guard,
+                                    ),
                                 ))
                             }
                             None => {
+                                finished_cleanly.store(true, Ordering::Relaxed);
                                 let _ = events_tx.send(ServerTransferProgressEvent {
                                     transfer_id,
                                     peer_device_id,
@@ -764,6 +1241,8 @@ fn async_stream_body(
                                     total_bytes,
                                     is_completed: true,
                                     is_cancelled: false,
+                                    is_paused: false,
+                                    resumable: false,
                                     is_error: false,
                                     error_message: None,
                                     saved_path: None,
@@ -780,9 +1259,37 @@ fn async_stream_body(
     )
 }
 
+fn parse_simple_start_range(raw: &str, total_bytes: u64) -> Option<Result<u64, ()>> {
+    let rest = raw.trim().strip_prefix("bytes=")?;
+    let (start_str, end_str) = rest.split_once('-')?;
+    if !end_str.trim().is_empty() {
+        return None;
+    }
+    let start = start_str.trim().parse::<u64>().ok()?;
+    if start >= total_bytes {
+        return Some(Err(()));
+    }
+    Some(Ok(start))
+}
+
+async fn compute_file_sha256(path: &PathBuf) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_IO_BUFFER_BYTES];
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 fn purge_expired_locked(inner: &mut BridgeInner) {
     let now = Instant::now();
     inner.upload_slots.retain(|_, slot| slot.expires_at > now);
+    inner.resumable_parts.retain(|_, rec| rec.expires_at > now);
     inner
         .download_tickets
         .retain(|_, ticket| ticket.expires_at > now);

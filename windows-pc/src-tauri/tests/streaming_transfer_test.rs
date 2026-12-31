@@ -294,6 +294,7 @@ async fn cancelled_streaming_upload_deletes_part_file() {
                 "phone-a",
                 Query(UploadQuery {
                     transfer_id: "tx-cancel".into(),
+                    offset: None,
                 }),
                 headers,
                 Body::from_stream(stream),

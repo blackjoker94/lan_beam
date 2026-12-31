@@ -12,6 +12,7 @@ export interface TransferViewCallbacks {
   onAcceptOffer: (batchId: string) => Promise<void>;
   onDeclineOffer: (batchId: string) => Promise<void>;
   onCancelTransfer: (transferId: string) => Promise<void>;
+  onResumeTransfer: (transferId: string) => Promise<void>;
   onChangeFolder: () => Promise<void>;
   onOpenFile: (transferId: string) => Promise<void>;
   onShowInFolder: (transferId: string) => Promise<void>;
@@ -65,6 +66,8 @@ function statusLabel(status: TransferItem["status"]): string {
       return "Awaiting Accept";
     case "transferring":
       return "Streaming";
+    case "paused":
+      return "Paused";
     case "completed":
       return "Completed";
     case "cancelled":
@@ -82,6 +85,7 @@ function statusClass(status: TransferItem["status"]): string {
       return "beacon";
     case "queued":
     case "awaitingAccept":
+    case "paused":
       return "warning";
     case "failed":
     case "cancelled":
@@ -404,6 +408,12 @@ export class TransferView {
       );
       card.appendChild(top);
 
+      if (item.relativePath && item.relativePath.length > 0) {
+        card.appendChild(
+          el("span", "drop-relpath-chip mono", item.relativePath),
+        );
+      }
+
       const pct =
         item.totalBytes > 0
           ? Math.min(100, (item.bytesTransferred / item.totalBytes) * 100)
@@ -444,6 +454,22 @@ export class TransferView {
         item.status === "awaitingAccept" ||
         item.status === "transferring"
       ) {
+        const cancelBtn = el("button", "btn btn-sm btn-ghost-danger", "Cancel");
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => {
+          void this.cb.onCancelTransfer(item.transferId);
+        });
+        actions.appendChild(cancelBtn);
+      }
+      if (item.status === "paused") {
+        if (item.resumable) {
+          const resumeBtn = el("button", "btn btn-sm btn-pearl", "Resume");
+          resumeBtn.type = "button";
+          resumeBtn.addEventListener("click", () => {
+            void this.cb.onResumeTransfer(item.transferId);
+          });
+          actions.appendChild(resumeBtn);
+        }
         const cancelBtn = el("button", "btn btn-sm btn-ghost-danger", "Cancel");
         cancelBtn.type = "button";
         cancelBtn.addEventListener("click", () => {

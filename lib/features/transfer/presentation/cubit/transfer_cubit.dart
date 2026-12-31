@@ -318,6 +318,26 @@ class TransferCubit extends Cubit<TransferState> {
     }
   }
 
+  Future<void> resumeTransfer({
+    required String batchId,
+    required String peerDeviceId,
+    required String fileId,
+  }) async {
+    final current = state;
+    if (current is! TransferLoaded) return;
+    final result = await _repo.resumeTransfer(
+      batchId: batchId,
+      peerDeviceId: peerDeviceId,
+      fileId: fileId,
+    );
+    if (isClosed) return;
+    final latest = state;
+    if (latest is! TransferLoaded) return;
+    if (result case ApiFailure(:final failure)) {
+      emit(latest.copyWith(actionError: () => mapFailureToMessage(failure)));
+    }
+  }
+
   Future<void> changeDownloadDirectory() async {
     final current = state;
     if (current is! TransferLoaded) return;

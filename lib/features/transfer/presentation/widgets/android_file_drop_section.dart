@@ -152,29 +152,71 @@ class AndroidFileDropSection extends StatelessWidget {
               ),
               const SizedBox(height: AppSpacing.md),
             ],
-            SizedBox(
-              height: 48,
-              child: FilledButton.icon(
-                onPressed: data.isPicking
-                    ? null
-                    : () => context.read<TransferCubit>().pickAndSendFiles(
-                        targetPeerIds: targetPeerIds,
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 48,
+                    child: FilledButton.icon(
+                      onPressed: data.isPicking
+                          ? null
+                          : () => context
+                                .read<TransferCubit>()
+                                .pickAndSendFiles(targetPeerIds: targetPeerIds),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.pearl,
+                        foregroundColor: AppColors.textOnPearl,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.sm,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadii.md),
+                        ),
                       ),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.pearl,
-                  foregroundColor: AppColors.textOnPearl,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppRadii.md),
+                      icon: const Icon(Icons.upload_file_rounded, size: 18),
+                      label: const Text(
+                        'Pick Files',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
                   ),
                 ),
-                icon: const Icon(Icons.upload_file_rounded, size: 18),
-                label: Text(
-                  'Pick Files, Photos or APK',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: SizedBox(
+                    height: 48,
+                    child: OutlinedButton.icon(
+                      onPressed: data.isPicking
+                          ? null
+                          : () => context
+                                .read<TransferCubit>()
+                                .pickAndSendFolder(
+                                  targetPeerIds: targetPeerIds,
+                                ),
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: AppColors.elevated,
+                        foregroundColor: AppColors.pearl,
+                        side: const BorderSide(color: AppColors.borderStrong),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.sm,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadii.md),
+                        ),
+                      ),
+                      icon: const Icon(Icons.folder_open_rounded, size: 18),
+                      label: const Text(
+                        'Pick Folder',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
             const SizedBox(height: AppSpacing.sm),
             Row(
@@ -230,6 +272,14 @@ class AndroidFileDropSection extends StatelessWidget {
                     peerDeviceId: item.peerDeviceId,
                     fileId: item.fileId,
                   ),
+                  onResume: item.status == TransferStatus.paused &&
+                          item.resumable
+                      ? () => context.read<TransferCubit>().resumeTransfer(
+                          batchId: item.batchId,
+                          peerDeviceId: item.peerDeviceId,
+                          fileId: item.fileId,
+                        )
+                      : null,
                   onOpen: item.savedPath != null
                       ? () => context
                             .read<TransferCubit>()

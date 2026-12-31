@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 final class OfferedFileMeta {
   final String fileId;
   final String name;
+  final String? relativePath;
   final int sizeBytes;
   final String mimeType;
   final String? downloadTicket;
@@ -11,6 +12,7 @@ final class OfferedFileMeta {
   const OfferedFileMeta({
     required this.fileId,
     required this.name,
+    this.relativePath,
     required this.sizeBytes,
     required this.mimeType,
     this.downloadTicket,
@@ -22,13 +24,20 @@ final class OfferedFileMeta {
       other is OfferedFileMeta &&
           other.fileId == fileId &&
           other.name == name &&
+          other.relativePath == relativePath &&
           other.sizeBytes == sizeBytes &&
           other.mimeType == mimeType &&
           other.downloadTicket == downloadTicket;
 
   @override
-  int get hashCode =>
-      Object.hash(fileId, name, sizeBytes, mimeType, downloadTicket);
+  int get hashCode => Object.hash(
+    fileId,
+    name,
+    relativePath,
+    sizeBytes,
+    mimeType,
+    downloadTicket,
+  );
 
   @override
   String toString() =>

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../../../../core/error/api_result.dart';
@@ -63,6 +64,20 @@ final class TransferRepoImpl implements TransferRepo {
   final Map<String, _PendingUploadBatch> _pendingUploads = {};
   final Map<String, HttpClient> _activeHttpClients = {};
   final Set<String> _cancelledKeys = {};
+  final Map<
+    String,
+    ({
+      String? sourcePath,
+      String? partPath,
+      String? targetPath,
+      String? relativePath,
+      String? fileName,
+      int totalBytes,
+      String mimeType,
+    })
+  >
+  _resumableStates = {};
+  final Map<String, Completer<Map<String, Object?>?>> _pendingResumeAcks = {};
 
   String _downloadDirectory = '';
   bool _initialized = false;
@@ -378,20 +393,33 @@ final class TransferRepoImpl implements TransferRepo {
         'fileId': fileId,
         'fileName': file.name,
         'name': file.name,
+        if (file.relativePath != null && file.relativePath!.isNotEmpty)
+          'relativePath': file.relativePath,
         'sizeBytes': file.sizeBytes,
         'mimeType': file.mimeType,
       });
+      _resumableStates['$batchId:$peerDeviceId:$fileId'] = (
+        sourcePath: file.path,
+        partPath: null,
+        targetPath: null,
+        relativePath: file.relativePath,
+        fileName: file.name,
+        totalBytes: file.sizeBytes,
+        mimeType: file.mimeType,
+      );
       _upsertTransfer(
         TransferItem(
           batchId: batchId,
           fileId: fileId,
           fileName: file.name,
+          relativePath: file.relativePath,
           sizeBytes: file.sizeBytes,
           bytesTransferred: 0,
           speedBps: 0,
           mimeType: file.mimeType,
           direction: TransferDirection.outgoing,
           status: TransferStatus.awaitingAccept,
+          resumable: true,
           peerDeviceId: peerDeviceId,
           peerDeviceName: endpoint.deviceName,
           startedAt: _now(),
@@ -482,6 +510,7 @@ final class TransferRepoImpl implements TransferRepo {
     required PickedFileItem file,
     required PeerHttpsEndpoint endpoint,
     required String localDeviceId,
+    int startOffset = 0,
   }) async {
     final key = '$batchId:${endpoint.deviceId}:$fileId';
     final client = _certificateService.createPinnedHttpClient(
@@ -491,12 +520,17 @@ final class TransferRepoImpl implements TransferRepo {
 
     _updateTransfer(
       key,
-      (item) => item.copyWith(status: TransferStatus.transferring),
+      (item) => item.copyWith(
+        status: TransferStatus.transferring,
+        bytesTransferred: startOffset,
+        resumable: true,
+      ),
     );
 
     final startedAt = _now();
     var lastEmitAt = startedAt;
-    var sentBytes = 0;
+    var sentBytes = startOffset;
+    final remainingBytes = (file.sizeBytes - startOffset).clamp(0, file.sizeBytes);
 
     try {
       final uri = Uri(
@@ -504,7 +538,11 @@ final class TransferRepoImpl implements TransferRepo {
         host: endpoint.host,
         port: endpoint.port,
         path: ProtocolConstants.routeFilesUpload,
-        queryParameters: {'batchId': batchId, 'fileId': fileId},
+        queryParameters: {
+          'batchId': batchId,
+          'fileId': fileId,
+          if (startOffset > 0) 'offset': startOffset.toString(),
+        },
       );
 
       final request = await client.postUrl(uri);
@@ -514,10 +552,13 @@ final class TransferRepoImpl implements TransferRepo {
         ProtocolConstants.headerAuthorization,
         '${ProtocolConstants.bearerPrefix}${endpoint.authToken}',
       );
+      if (startOffset > 0) {
+        request.headers.set('x-lanbeam-offset', startOffset.toString());
+      }
       request.headers.contentType = ContentType.binary;
-      request.contentLength = file.sizeBytes;
+      request.contentLength = remainingBytes;
 
-      final sourceStream = File(file.path).openRead().map((chunk) {
+      final sourceStream = File(file.path).openRead(startOffset).map((chunk) {
         if (_isCancelled(batchId, endpoint.deviceId, fileId) || _disposed) {
           throw const HttpException('Transfer cancelled.');
         }
@@ -526,7 +567,8 @@ final class TransferRepoImpl implements TransferRepo {
         if (now.difference(lastEmitAt) >= _progressThrottle) {
           lastEmitAt = now;
           final elapsedMs = now.difference(startedAt).inMilliseconds;
-          final speed = elapsedMs > 0 ? (sentBytes * 1000.0) / elapsedMs : 0.0;
+          final deltaBytes = sentBytes - startOffset;
+          final speed = elapsedMs > 0 ? (deltaBytes * 1000.0) / elapsedMs : 0.0;
           _updateTransfer(
             key,
             (item) => item.copyWith(
@@ -574,16 +616,19 @@ final class TransferRepoImpl implements TransferRepo {
       } catch (_) {}
 
       final elapsedMs = _now().difference(startedAt).inMilliseconds;
+      final deltaBytes = sentBytes - startOffset;
       final speed = elapsedMs > 0
-          ? (sentBytes * 1000.0) / elapsedMs
-          : sentBytes.toDouble();
+          ? (deltaBytes * 1000.0) / elapsedMs
+          : deltaBytes.toDouble();
 
+      _resumableStates.remove(key);
       _updateTransfer(
         key,
         (item) => item.copyWith(
           bytesTransferred: file.sizeBytes,
           speedBps: speed,
           status: TransferStatus.completed,
+          resumable: false,
           sha256Hex: () => sha256Hex,
           completedAt: () => _now(),
         ),
@@ -591,6 +636,17 @@ final class TransferRepoImpl implements TransferRepo {
     } catch (e) {
       if (_isCancelled(batchId, endpoint.deviceId, fileId) || _disposed) {
         _markItemCancelled(batchId, endpoint.deviceId, fileId);
+      } else if (sentBytes > 0 && sentBytes < file.sizeBytes) {
+        _updateTransfer(
+          key,
+          (item) => item.copyWith(
+            status: TransferStatus.paused,
+            bytesTransferred: sentBytes,
+            speedBps: 0,
+            resumable: true,
+            errorMessage: () => 'Interrupted — ready to resume',
+          ),
+        );
       } else {
         _updateTransfer(
           key,
@@ -641,12 +697,14 @@ final class TransferRepoImpl implements TransferRepo {
             batchId: offer.batchId,
             fileId: file.fileId,
             fileName: file.name,
+            relativePath: file.relativePath,
             sizeBytes: file.sizeBytes,
             bytesTransferred: 0,
             speedBps: 0,
             mimeType: file.mimeType,
             direction: TransferDirection.incoming,
             status: TransferStatus.transferring,
+            resumable: true,
             peerDeviceId: offer.peerDeviceId,
             peerDeviceName: offer.peerDeviceName,
             startedAt: _now(),
@@ -700,12 +758,14 @@ final class TransferRepoImpl implements TransferRepo {
           batchId: offer.batchId,
           fileId: file.fileId,
           fileName: file.name,
+          relativePath: file.relativePath,
           sizeBytes: file.sizeBytes,
           bytesTransferred: 0,
           speedBps: 0,
           mimeType: file.mimeType,
           direction: TransferDirection.incoming,
           status: TransferStatus.transferring,
+          resumable: true,
           peerDeviceId: offer.peerDeviceId,
           peerDeviceName: offer.peerDeviceName,
           startedAt: _now(),
@@ -736,9 +796,13 @@ final class TransferRepoImpl implements TransferRepo {
     required OfferedFileMeta file,
     required PeerHttpsEndpoint endpoint,
     required String localDeviceId,
+    int startOffset = 0,
+    String? resumeTicket,
+    String? existingPartPath,
+    String? existingTargetPath,
   }) async {
     final key = '$batchId:${endpoint.deviceId}:${file.fileId}';
-    final ticket = file.downloadTicket;
+    final ticket = resumeTicket ?? file.downloadTicket;
     if (ticket == null || ticket.isEmpty) {
       _updateTransfer(
         key,
@@ -753,10 +817,22 @@ final class TransferRepoImpl implements TransferRepo {
     SafeFileTarget safeTarget;
     try {
       await Directory(_downloadDirectory).create(recursive: true);
-      safeTarget = PathSanitizer.resolveSafeTargetPath(
-        downloadRoot: _downloadDirectory,
-        rawName: file.name,
-      );
+      if (startOffset > 0 &&
+          existingPartPath != null &&
+          existingTargetPath != null) {
+        safeTarget = SafeFileTarget(
+          fileName: p.basename(existingTargetPath),
+          targetPath: existingTargetPath,
+          partPath: existingPartPath,
+        );
+      } else {
+        safeTarget = PathSanitizer.resolveSafeRelativeTargetPath(
+          downloadRoot: _downloadDirectory,
+          rawName: file.name,
+          rawRelativePath: file.relativePath,
+        );
+        await Directory(p.dirname(safeTarget.partPath)).create(recursive: true);
+      }
     } catch (e) {
       _updateTransfer(
         key,
@@ -768,6 +844,16 @@ final class TransferRepoImpl implements TransferRepo {
       return;
     }
 
+    _resumableStates[key] = (
+      sourcePath: null,
+      partPath: safeTarget.partPath,
+      targetPath: safeTarget.targetPath,
+      relativePath: file.relativePath,
+      fileName: safeTarget.fileName,
+      totalBytes: file.sizeBytes,
+      mimeType: file.mimeType,
+    );
+
     final client = _certificateService.createPinnedHttpClient(
       endpoint.certFingerprint,
     );
@@ -777,7 +863,7 @@ final class TransferRepoImpl implements TransferRepo {
 
     final startedAt = _now();
     var lastEmitAt = startedAt;
-    var receivedBytes = 0;
+    var receivedBytes = startOffset;
 
     try {
       final uri = Uri(
@@ -792,22 +878,33 @@ final class TransferRepoImpl implements TransferRepo {
         ProtocolConstants.headerAuthorization,
         '${ProtocolConstants.bearerPrefix}${endpoint.authToken}',
       );
+      if (startOffset > 0) {
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$startOffset-');
+      }
       final response = await request.close();
-      if (response.statusCode != 200) {
+      final validStatus = startOffset > 0
+          ? response.statusCode == HttpStatus.partialContent
+          : response.statusCode == HttpStatus.ok;
+      if (!validStatus) {
         await response.drain<void>();
         _updateTransfer(
           key,
           (item) => item.copyWith(
             status: TransferStatus.failed,
-            errorMessage: () => 'Download rejected (HTTP ${response.statusCode}).',
+            errorMessage: () =>
+                'Download rejected (HTTP ${response.statusCode}).',
           ),
         );
         return;
       }
 
-      sink = partFile.openWrite();
+      sink = partFile.openWrite(
+        mode: startOffset > 0 ? FileMode.writeOnlyAppend : FileMode.write,
+      );
       final digestOut = _SingleDigestSink();
-      final hashIn = sha256.startChunkedConversion(digestOut);
+      final hashIn = startOffset == 0
+          ? sha256.startChunkedConversion(digestOut)
+          : null;
 
       await for (final chunk in response) {
         if (_disposed ||
@@ -818,15 +915,16 @@ final class TransferRepoImpl implements TransferRepo {
         if (receivedBytes > file.sizeBytes) {
           throw const HttpException('Received more bytes than declared.');
         }
-        hashIn.add(chunk);
+        hashIn?.add(chunk);
         sink.add(chunk);
 
         final now = _now();
         if (now.difference(lastEmitAt) >= _progressThrottle) {
           lastEmitAt = now;
           final elapsedMs = now.difference(startedAt).inMilliseconds;
+          final deltaBytes = receivedBytes - startOffset;
           final speed = elapsedMs > 0
-              ? (receivedBytes * 1000.0) / elapsedMs
+              ? (deltaBytes * 1000.0) / elapsedMs
               : 0.0;
           _updateTransfer(
             key,
@@ -859,7 +957,7 @@ final class TransferRepoImpl implements TransferRepo {
       await sink.flush();
       await sink.close();
       sink = null;
-      hashIn.close();
+      hashIn?.close();
 
       if (receivedBytes != file.sizeBytes) {
         throw HttpException(
@@ -867,11 +965,18 @@ final class TransferRepoImpl implements TransferRepo {
         );
       }
 
+      final finalDigestHex = hashIn != null
+          ? digestOut.value.toString().toLowerCase()
+          : (await sha256.bind(partFile.openRead()).first)
+                .toString()
+                .toLowerCase();
+
       await partFile.rename(safeTarget.targetPath);
+      _resumableStates.remove(key);
       final elapsedMs = _now().difference(startedAt).inMilliseconds;
       final speed = elapsedMs > 0
-          ? (receivedBytes * 1000.0) / elapsedMs
-          : receivedBytes.toDouble();
+          ? ((receivedBytes - startOffset) * 1000.0) / elapsedMs
+          : (receivedBytes - startOffset).toDouble();
 
       _updateTransfer(
         key,
@@ -880,8 +985,9 @@ final class TransferRepoImpl implements TransferRepo {
           bytesTransferred: receivedBytes,
           speedBps: speed,
           status: TransferStatus.completed,
+          resumable: false,
           savedPath: () => safeTarget.targetPath,
-          sha256Hex: () => digestOut.value.toString().toLowerCase(),
+          sha256Hex: () => finalDigestHex,
           completedAt: () => _now(),
         ),
       );
@@ -909,14 +1015,33 @@ final class TransferRepoImpl implements TransferRepo {
           await sink.close();
         } catch (_) {}
       }
-      if (partFile.existsSync()) {
-        try {
-          await partFile.delete();
-        } catch (_) {}
-      }
-      if (_isCancelled(batchId, endpoint.deviceId, file.fileId) || _disposed) {
+      final cancelled = _isCancelled(batchId, endpoint.deviceId, file.fileId) || _disposed;
+      if (cancelled) {
+        _resumableStates.remove(key);
+        if (partFile.existsSync()) {
+          try {
+            await partFile.delete();
+          } catch (_) {}
+        }
         _markItemCancelled(batchId, endpoint.deviceId, file.fileId);
+      } else if (receivedBytes > 0 && receivedBytes < file.sizeBytes && partFile.existsSync()) {
+        _updateTransfer(
+          key,
+          (item) => item.copyWith(
+            status: TransferStatus.paused,
+            bytesTransferred: receivedBytes,
+            speedBps: 0,
+            resumable: true,
+            errorMessage: () => 'Interrupted — ready to resume',
+          ),
+        );
       } else {
+        _resumableStates.remove(key);
+        if (partFile.existsSync()) {
+          try {
+            await partFile.delete();
+          } catch (_) {}
+        }
         _updateTransfer(
           key,
           (item) => item.copyWith(
@@ -1002,14 +1127,161 @@ final class TransferRepoImpl implements TransferRepo {
     );
 
     if (fileId != null) {
+      await _purgeResumableState('$batchId:$peerDeviceId:$fileId');
       _markItemCancelled(batchId, peerDeviceId, fileId);
     } else {
+      await _purgeBatchResumableStates(batchId, peerDeviceId);
       _markBatchStatus(
         batchId: batchId,
         peerDeviceId: peerDeviceId,
         status: TransferStatus.cancelled,
       );
     }
+    return const ApiSuccess(null);
+  }
+
+  Future<void> _purgeResumableState(String key) async {
+    final removed = _resumableStates.remove(key);
+    final partPath = removed?.partPath;
+    if (partPath != null) {
+      final f = File(partPath);
+      if (f.existsSync()) {
+        try {
+          await f.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _purgeBatchResumableStates(
+    String batchId,
+    String peerDeviceId,
+  ) async {
+    final prefix = '$batchId:$peerDeviceId:';
+    final keys = _resumableStates.keys
+        .where((k) => k.startsWith(prefix))
+        .toList(growable: false);
+    for (final k in keys) {
+      await _purgeResumableState(k);
+    }
+  }
+
+  @override
+  Future<ApiResult<void>> resumeTransfer({
+    required String batchId,
+    required String peerDeviceId,
+    required String fileId,
+  }) async {
+    final key = '$batchId:$peerDeviceId:$fileId';
+    final stateInfo = _resumableStates[key];
+    if (stateInfo == null) {
+      return const ApiFailure(
+        ValidationFailure('No resumable partial transfer found.'),
+      );
+    }
+    final endpoint = await _connectionProvider.resolveEndpoint(peerDeviceId);
+    if (endpoint == null) {
+      return const ApiFailure(NetworkFailure('Peer is currently offline.'));
+    }
+
+    var localOffset = 0;
+    if (stateInfo.partPath != null) {
+      final f = File(stateInfo.partPath!);
+      if (!f.existsSync()) {
+        _resumableStates.remove(key);
+        return const ApiFailure(
+          ValidationFailure('Partial file is no longer on disk.'),
+        );
+      }
+      localOffset = await f.length();
+    }
+
+    final completer = Completer<Map<String, Object?>?>();
+    _pendingResumeAcks[key] = completer;
+
+    final sent = _transport.sendToPeer(
+      peerDeviceId,
+      WireEnvelope(
+        id: _uuid.v4(),
+        type: ProtocolConstants.eventTransferResumeReq,
+        ts: _now().millisecondsSinceEpoch,
+        payload: {
+          'batchId': batchId,
+          'transferId': fileId,
+          'fileId': fileId,
+          'offsetBytes': localOffset,
+        },
+      ),
+    );
+    if (!sent) {
+      _pendingResumeAcks.remove(key);
+      return const ApiFailure(NetworkFailure('Peer is offline.'));
+    }
+
+    Map<String, Object?>? ack;
+    try {
+      ack = await completer.future.timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      _pendingResumeAcks.remove(key);
+      return const ApiFailure(
+        NetworkFailure('Timed out waiting for peer resume approval.'),
+      );
+    }
+    if (ack == null || ack['accepted'] != true) {
+      return const ApiFailure(
+        ValidationFailure('Peer could not resume this transfer.'),
+      );
+    }
+
+    final localDeviceId = await _connectionProvider.getLocalDeviceId();
+    _cancelledKeys.remove(key);
+
+    if (stateInfo.sourcePath != null) {
+      final offset = (ack['offsetBytes'] as num?)?.toInt() ?? 0;
+      unawaited(
+        _uploadSingleFile(
+          batchId: batchId,
+          fileId: fileId,
+          file: PickedFileItem(
+            path: stateInfo.sourcePath!,
+            name: stateInfo.fileName ?? p.basename(stateInfo.sourcePath!),
+            sizeBytes: stateInfo.totalBytes,
+            mimeType: stateInfo.mimeType,
+            relativePath: stateInfo.relativePath,
+          ),
+          endpoint: endpoint,
+          localDeviceId: localDeviceId,
+          startOffset: offset,
+        ),
+      );
+      return const ApiSuccess(null);
+    }
+
+    final ticket = ack['downloadTicket'] as String?;
+    if (ticket == null || ticket.isEmpty || stateInfo.partPath == null) {
+      return const ApiFailure(
+        ValidationFailure('Peer did not return a valid resume ticket.'),
+      );
+    }
+    unawaited(
+      _downloadSingleFile(
+        batchId: batchId,
+        file: OfferedFileMeta(
+          fileId: fileId,
+          name: stateInfo.fileName ?? 'resumed_file',
+          relativePath: stateInfo.relativePath,
+          sizeBytes: stateInfo.totalBytes,
+          mimeType: stateInfo.mimeType,
+          downloadTicket: ticket,
+        ),
+        endpoint: endpoint,
+        localDeviceId: localDeviceId,
+        startOffset: localOffset,
+        resumeTicket: ticket,
+        existingPartPath: stateInfo.partPath,
+        existingTargetPath: stateInfo.targetPath,
+      ),
+    );
     return const ApiSuccess(null);
   }
 
@@ -1064,7 +1336,12 @@ final class TransferRepoImpl implements TransferRepo {
 
   @override
   void clearCompleted() {
-    _transfers.removeWhere((item) => !item.isActive);
+    _transfers.removeWhere(
+      (item) =>
+          item.status == TransferStatus.completed ||
+          item.status == TransferStatus.cancelled ||
+          item.status == TransferStatus.failed,
+    );
     _emitTransfers();
   }
 
@@ -1093,6 +1370,51 @@ final class TransferRepoImpl implements TransferRepo {
         unawaited(_handleIncomingCancel(incoming));
       case ProtocolConstants.eventTransferProgress:
         _handleIncomingProgress(incoming);
+      case ProtocolConstants.eventTransferResumeReq:
+        final payload = incoming.envelope.payload;
+        final bid = payload['batchId'];
+        final fid = payload['transferId'] ?? payload['fileId'];
+        if (bid is String &&
+            bid.isNotEmpty &&
+            fid is String &&
+            fid.isNotEmpty) {
+          final key = '$bid:${incoming.peerDeviceId}:$fid';
+          if (_resumableStates.containsKey(key) &&
+              !_activeHttpClients.containsKey(key)) {
+            unawaited(
+              resumeTransfer(
+                batchId: bid,
+                peerDeviceId: incoming.peerDeviceId,
+                fileId: fid,
+              ),
+            );
+          }
+        }
+      case ProtocolConstants.eventTransferResumeAck:
+        final payload = incoming.envelope.payload;
+        final bid = payload['batchId'];
+        final fid = payload['transferId'] ?? payload['fileId'];
+        if (bid is String && fid is String) {
+          final key = '$bid:${incoming.peerDeviceId}:$fid';
+          final completer = _pendingResumeAcks.remove(key);
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(payload);
+          } else if (payload['accepted'] == true &&
+              !_activeHttpClients.containsKey(key)) {
+            final stateInfo = _resumableStates[key];
+            if (stateInfo != null && stateInfo.sourcePath != null) {
+              unawaited(
+                _startUnsolicitedResumeUpload(
+                  batchId: bid,
+                  peerDeviceId: incoming.peerDeviceId,
+                  fileId: fid,
+                  offset: (payload['offsetBytes'] as num?)?.toInt() ?? 0,
+                  stateInfo: stateInfo,
+                ),
+              );
+            }
+          }
+        }
       default:
         break;
     }
@@ -1119,6 +1441,15 @@ final class TransferRepoImpl implements TransferRepo {
       final sizeBytes = raw['sizeBytes'];
       final mimeType = raw['mimeType'];
       final ticket = raw['downloadTicket'] ?? raw['ticket'];
+      final rawRelPath = raw['relativePath'];
+      String? validRelPath;
+      if (rawRelPath is String && rawRelPath.trim().isNotEmpty) {
+        try {
+          validRelPath = PathSanitizer.sanitizeRelativePath(rawRelPath).join('/');
+        } catch (_) {
+          validRelPath = null;
+        }
+      }
       if (fileId is! String ||
           fileId.isEmpty ||
           name is! String ||
@@ -1133,6 +1464,7 @@ final class TransferRepoImpl implements TransferRepo {
         OfferedFileMeta(
           fileId: fileId,
           name: name,
+          relativePath: validRelPath,
           sizeBytes: sizeBytes.toInt(),
           mimeType: mimeType is String && mimeType.isNotEmpty
               ? mimeType
@@ -1225,14 +1557,53 @@ final class TransferRepoImpl implements TransferRepo {
 
     await _serverBridge.cancelTransfer(batchId: batchId, fileId: parsedFileId);
     if (parsedFileId != null) {
+      await _purgeResumableState('$batchId:${incoming.peerDeviceId}:$parsedFileId');
       _markItemCancelled(batchId, incoming.peerDeviceId, parsedFileId);
     } else {
+      await _purgeBatchResumableStates(batchId, incoming.peerDeviceId);
       _markBatchStatus(
         batchId: batchId,
         peerDeviceId: incoming.peerDeviceId,
         status: TransferStatus.cancelled,
       );
     }
+  }
+
+  Future<void> _startUnsolicitedResumeUpload({
+    required String batchId,
+    required String peerDeviceId,
+    required String fileId,
+    required int offset,
+    required ({
+      String? sourcePath,
+      String? partPath,
+      String? targetPath,
+      String? relativePath,
+      String? fileName,
+      int totalBytes,
+      String mimeType,
+    }) stateInfo,
+  }) async {
+    final endpoint = await _connectionProvider.resolveEndpoint(peerDeviceId);
+    if (_disposed || endpoint == null || stateInfo.sourcePath == null) return;
+    final localDeviceId = await _connectionProvider.getLocalDeviceId();
+    if (_disposed) return;
+    final key = '$batchId:$peerDeviceId:$fileId';
+    _cancelledKeys.remove(key);
+    await _uploadSingleFile(
+      batchId: batchId,
+      fileId: fileId,
+      file: PickedFileItem(
+        path: stateInfo.sourcePath!,
+        name: stateInfo.fileName ?? p.basename(stateInfo.sourcePath!),
+        sizeBytes: stateInfo.totalBytes,
+        mimeType: stateInfo.mimeType,
+        relativePath: stateInfo.relativePath,
+      ),
+      endpoint: endpoint,
+      localDeviceId: localDeviceId,
+      startOffset: offset,
+    );
   }
 
   void _handleIncomingProgress(IncomingPeerEnvelope incoming) {
@@ -1264,7 +1635,7 @@ final class TransferRepoImpl implements TransferRepo {
     _updateTransfer(
       key,
       (item) {
-        if (!item.isActive) return item;
+        if (!item.isActive && item.status != TransferStatus.paused) return item;
         return switch (statusStr) {
           'completed' => item.copyWith(
             status: TransferStatus.completed,

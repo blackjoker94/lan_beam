@@ -3,6 +3,7 @@ enum TransferDirection { incoming, outgoing }
 enum TransferStatus {
   awaitingAccept,
   transferring,
+  paused,
   completed,
   failed,
   cancelled,
@@ -13,12 +14,14 @@ final class TransferItem {
   final String batchId;
   final String fileId;
   final String fileName;
+  final String? relativePath;
   final int sizeBytes;
   final int bytesTransferred;
   final double speedBps;
   final String mimeType;
   final TransferDirection direction;
   final TransferStatus status;
+  final bool resumable;
   final String peerDeviceId;
   final String peerDeviceName;
   final String? savedPath;
@@ -31,12 +34,14 @@ final class TransferItem {
     required this.batchId,
     required this.fileId,
     required this.fileName,
+    this.relativePath,
     required this.sizeBytes,
     required this.bytesTransferred,
     required this.speedBps,
     required this.mimeType,
     required this.direction,
     required this.status,
+    this.resumable = false,
     required this.peerDeviceId,
     required this.peerDeviceName,
     required this.startedAt,
@@ -69,9 +74,11 @@ final class TransferItem {
 
   TransferItem copyWith({
     String? fileName,
+    String? Function()? relativePath,
     int? bytesTransferred,
     double? speedBps,
     TransferStatus? status,
+    bool? resumable,
     String? Function()? savedPath,
     String? Function()? sha256Hex,
     String? Function()? errorMessage,
@@ -80,12 +87,14 @@ final class TransferItem {
     batchId: batchId,
     fileId: fileId,
     fileName: fileName ?? this.fileName,
+    relativePath: relativePath != null ? relativePath() : this.relativePath,
     sizeBytes: sizeBytes,
     bytesTransferred: bytesTransferred ?? this.bytesTransferred,
     speedBps: speedBps ?? this.speedBps,
     mimeType: mimeType,
     direction: direction,
     status: status ?? this.status,
+    resumable: resumable ?? this.resumable,
     peerDeviceId: peerDeviceId,
     peerDeviceName: peerDeviceName,
     startedAt: startedAt,
@@ -102,12 +111,14 @@ final class TransferItem {
           other.batchId == batchId &&
           other.fileId == fileId &&
           other.fileName == fileName &&
+          other.relativePath == relativePath &&
           other.sizeBytes == sizeBytes &&
           other.bytesTransferred == bytesTransferred &&
           other.speedBps == speedBps &&
           other.mimeType == mimeType &&
           other.direction == direction &&
           other.status == status &&
+          other.resumable == resumable &&
           other.peerDeviceId == peerDeviceId &&
           other.peerDeviceName == peerDeviceName &&
           other.savedPath == savedPath &&
@@ -121,12 +132,14 @@ final class TransferItem {
     batchId,
     fileId,
     fileName,
+    relativePath,
     sizeBytes,
     bytesTransferred,
     speedBps,
     mimeType,
     direction,
     status,
+    resumable,
     peerDeviceId,
     peerDeviceName,
     savedPath,

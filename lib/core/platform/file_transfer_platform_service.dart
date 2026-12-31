@@ -13,12 +13,14 @@ final class PickedFileItem {
   final String name;
   final int sizeBytes;
   final String mimeType;
+  final String? relativePath;
 
   const PickedFileItem({
     required this.path,
     required this.name,
     required this.sizeBytes,
     required this.mimeType,
+    this.relativePath,
   });
 }
 
@@ -93,14 +95,36 @@ final class DefaultFileTransferPlatformService
     final dirPath = uri.toFilePath();
     final dir = Directory(dirPath);
     if (!dir.existsSync()) return const [];
+    return _collectDirectoryFiles(dir);
+  }
 
-    final collected = <String>[];
-    await for (final entity in dir.list(recursive: false, followLinks: false)) {
+  Future<List<PickedFileItem>> _collectDirectoryFiles(Directory dir) async {
+    final rootParent = p.dirname(dir.path);
+    final files = <File>[];
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
       if (entity is File) {
-        collected.add(entity.path);
+        files.add(entity);
       }
     }
-    return inspectFilePaths(collected);
+    files.sort((a, b) => a.path.compareTo(b.path));
+    final result = <PickedFileItem>[];
+    for (final file in files) {
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file) continue;
+      final name = p.basename(file.path);
+      final rel = p.relative(file.path, from: rootParent);
+      final posixRel = p.posix.joinAll(p.split(rel));
+      result.add(
+        PickedFileItem(
+          path: file.path,
+          name: name,
+          sizeBytes: stat.size,
+          mimeType: ByteFormatter.inferMimeTypeFromName(name),
+          relativePath: posixRel,
+        ),
+      );
+    }
+    return List<PickedFileItem>.unmodifiable(result);
   }
 
   @override
@@ -119,6 +143,11 @@ final class DefaultFileTransferPlatformService
     for (final rawPath in paths) {
       final trimmed = rawPath.trim();
       if (trimmed.isEmpty) continue;
+      final dir = Directory(trimmed);
+      if (dir.existsSync()) {
+        result.addAll(await _collectDirectoryFiles(dir));
+        continue;
+      }
       final file = File(trimmed);
       if (!file.existsSync()) continue;
       final stat = await file.stat();

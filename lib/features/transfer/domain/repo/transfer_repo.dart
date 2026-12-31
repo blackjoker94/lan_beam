@@ -32,6 +32,12 @@ abstract interface class TransferRepo {
     String? fileId,
   });
 
+  Future<ApiResult<void>> resumeTransfer({
+    required String batchId,
+    required String peerDeviceId,
+    required String fileId,
+  });
+
   Future<ApiResult<String>> changeDownloadDirectory();
   Future<ApiResult<void>> openTransferredFile(String filePath);
   Future<ApiResult<void>> showTransferredInFolder(String filePath);

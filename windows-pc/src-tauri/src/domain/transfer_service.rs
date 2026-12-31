@@ -18,10 +18,11 @@ use crate::core::platform::file_transfer_win::{
 };
 use crate::core::protocol::constants::{
     EVENT_TRANSFER_ACCEPT, EVENT_TRANSFER_CANCEL, EVENT_TRANSFER_OFFER, EVENT_TRANSFER_PROGRESS,
+    EVENT_TRANSFER_RESUME_ACK, EVENT_TRANSFER_RESUME_REQ,
 };
 use crate::core::protocol::wire_envelope::WireEnvelope;
 use crate::core::security::hmac_verifier::generate_nonce;
-use crate::core::security::path_sanitizer::sanitize_file_name;
+use crate::core::security::path_sanitizer::{sanitize_file_name, sanitize_relative_path};
 use crate::domain::entities::{
     BeamTarget, IncomingTransferOffer, OfferedFileMeta, StoredTrustedDevice, TransferDirection,
     TransferItem, TransferSnapshot, TransferStatus,
@@ -65,6 +66,7 @@ struct TransferState {
     authorized_backup_dirs: HashMap<(String, String), PathBuf>,
     transfer_backup_rules: HashMap<String, String>,
     outbound_tokens: HashMap<String, CancellationToken>,
+    outbound_sources: HashMap<String, (PathBuf, String, Option<String>, u64, String)>,
 }
 
 /// Domain service orchestrating Phase 3 zero-RAM file/photo/APK transfers and
@@ -116,6 +118,7 @@ impl TransferService {
                 authorized_backup_dirs: HashMap::new(),
                 transfer_backup_rules: HashMap::new(),
                 outbound_tokens: HashMap::new(),
+                outbound_sources: HashMap::new(),
             })),
             outbound_lookup: std::sync::RwLock::new(None),
             backup_hook: std::sync::RwLock::new(None),
@@ -333,13 +336,19 @@ impl TransferService {
                     )
                     .await;
 
-                offered_json.push(json!({
+                let mut meta_json = json!({
                     "transferId": transfer_id,
                     "fileName": file.file_name,
                     "sizeBytes": file.size_bytes,
                     "mimeType": file.mime_type,
                     "downloadTicket": ticket,
-                }));
+                });
+                if let Some(rel) = &file.relative_path {
+                    if let Some(map) = meta_json.as_object_mut() {
+                        map.insert("relativePath".into(), json!(rel));
+                    }
+                }
+                offered_json.push(meta_json);
 
                 new_items.push(TransferItem {
                     transfer_id,
@@ -347,6 +356,7 @@ impl TransferService {
                     direction: TransferDirection::Outgoing,
                     status: TransferStatus::AwaitingAccept,
                     file_name: file.file_name.clone(),
+                    relative_path: file.relative_path.clone(),
                     mime_type: file.mime_type.clone(),
                     peer_device_id: peer_id.clone(),
                     peer_device_name: peer_name.clone(),
@@ -354,6 +364,7 @@ impl TransferService {
                     total_bytes: file.size_bytes,
                     speed_bytes_per_sec: 0.0,
                     eta_seconds: None,
+                    resumable: true,
                     saved_path: Some(file.path.to_string_lossy().to_string()),
                     sha256: None,
                     error_message: None,
@@ -386,6 +397,18 @@ impl TransferService {
                     .lock()
                     .map_err(|_| AppError::Internal("Transfer state lock poisoned.".into()))?;
                 for item in new_items.into_iter().rev() {
+                    if let Some(src) = &item.saved_path {
+                        guard.outbound_sources.insert(
+                            item.transfer_id.clone(),
+                            (
+                                PathBuf::from(src),
+                                item.file_name.clone(),
+                                item.relative_path.clone(),
+                                item.total_bytes,
+                                item.mime_type.clone(),
+                            ),
+                        );
+                    }
                     guard.items.insert(0, item);
                 }
                 trim_history(&mut guard.items);
@@ -436,12 +459,14 @@ impl TransferService {
                 sanitize_file_name(&file.file_name).unwrap_or_else(|_| "received_file".to_string());
             let _ = self
                 .bridge
-                .authorize_upload(
+                .authorize_upload_with_options(
                     file.transfer_id.clone(),
                     offer.peer_device_id.clone(),
                     safe_name.clone(),
+                    file.relative_path.clone(),
                     file.size_bytes,
                     download_dir.clone(),
+                    true,
                 )
                 .await;
             accepted_ids.push(file.transfer_id.clone());
@@ -454,6 +479,7 @@ impl TransferService {
                 direction: TransferDirection::Incoming,
                 status: TransferStatus::Queued,
                 file_name: safe_name,
+                relative_path: file.relative_path.clone(),
                 mime_type: if file.mime_type.is_empty() {
                     infer_mime_type_from_name(&file.file_name)
                 } else {
@@ -465,6 +491,7 @@ impl TransferService {
                 total_bytes: file.size_bytes,
                 speed_bytes_per_sec: 0.0,
                 eta_seconds: None,
+                resumable: true,
                 saved_path: None,
                 sha256: None,
                 error_message: None,
@@ -666,6 +693,111 @@ impl TransferService {
         let _ = self.snapshot_tx.send(snapshot);
     }
 
+    /// Requests resuming a paused transfer from the peer's verified byte offset.
+    pub async fn resume_transfer(&self, transfer_id: &str) -> AppResult<()> {
+        let trimmed = transfer_id.trim();
+        let (peer_id, batch_id, direction, offset) = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AppError::Internal("Transfer state lock poisoned.".into()))?;
+            let item = guard
+                .items
+                .iter_mut()
+                .find(|i| i.transfer_id == trimmed)
+                .ok_or_else(|| AppError::NotFound("Transfer item not found.".into()))?;
+            if item.status != TransferStatus::Paused && item.status != TransferStatus::Failed {
+                return Err(AppError::Validation(
+                    "Only paused or interrupted transfers can be resumed.".into(),
+                ));
+            }
+            if !item.resumable {
+                return Err(AppError::Validation(
+                    "This transfer does not support resuming.".into(),
+                ));
+            }
+            item.status = TransferStatus::Queued;
+            item.error_message = None;
+            item.updated_at_ms = self.clock.now_ms();
+            (
+                item.peer_device_id.clone(),
+                item.batch_id.clone(),
+                item.direction,
+                item.bytes_transferred,
+            )
+        };
+
+        if direction == TransferDirection::Incoming {
+            if let Some((actual_offset, _)) =
+                self.bridge.prepare_resume_upload(trimmed, &peer_id).await
+            {
+                let Some(server) = self.server.read().await.clone() else {
+                    self.revert_resume_to_paused(trimmed);
+                    return Err(AppError::Network("LanBeam server is not running.".into()));
+                };
+                let mut payload = Map::new();
+                payload.insert("batchId".into(), json!(batch_id));
+                payload.insert("transferId".into(), json!(trimmed));
+                payload.insert("fileId".into(), json!(trimmed));
+                payload.insert("accepted".into(), json!(true));
+                payload.insert("offsetBytes".into(), json!(actual_offset));
+                let env = WireEnvelope::new(
+                    Uuid::new_v4().to_string(),
+                    EVENT_TRANSFER_RESUME_ACK,
+                    self.clock.now_ms(),
+                    payload,
+                );
+                if !server.send_to_client(&peer_id, &env).await {
+                    self.revert_resume_to_paused(trimmed);
+                    return Err(AppError::Network("Peer is currently offline.".into()));
+                }
+                return Ok(());
+            }
+        }
+
+        let Some(server) = self.server.read().await.clone() else {
+            self.revert_resume_to_paused(trimmed);
+            return Err(AppError::Network("LanBeam server is not running.".into()));
+        };
+        let mut payload = Map::new();
+        payload.insert("batchId".into(), json!(batch_id));
+        payload.insert("transferId".into(), json!(trimmed));
+        payload.insert("fileId".into(), json!(trimmed));
+        payload.insert("offsetBytes".into(), json!(offset));
+        let env = WireEnvelope::new(
+            Uuid::new_v4().to_string(),
+            EVENT_TRANSFER_RESUME_REQ,
+            self.clock.now_ms(),
+            payload,
+        );
+        if !server.send_to_client(&peer_id, &env).await {
+            self.revert_resume_to_paused(trimmed);
+            return Err(AppError::Network("Peer is currently offline.".into()));
+        }
+        Ok(())
+    }
+
+    fn revert_resume_to_paused(&self, transfer_id: &str) {
+        let now_ms = self.clock.now_ms();
+        let snapshot = {
+            let Ok(mut guard) = self.state.lock() else {
+                return;
+            };
+            if let Some(item) = guard
+                .items
+                .iter_mut()
+                .find(|i| i.transfer_id == transfer_id)
+            {
+                if item.status == TransferStatus::Queued && item.resumable {
+                    item.status = TransferStatus::Paused;
+                    item.updated_at_ms = now_ms;
+                }
+            }
+            build_snapshot(&guard)
+        };
+        let _ = self.snapshot_tx.send(snapshot);
+    }
+
     /// Processes incoming `transfer.*` WebSocket control envelopes.
     pub async fn handle_incoming_envelope(&self, peer_device_id: String, envelope: WireEnvelope) {
         match envelope.event_type.as_str() {
@@ -673,8 +805,165 @@ impl TransferService {
             EVENT_TRANSFER_ACCEPT => self.handle_accept_envelope(envelope).await,
             EVENT_TRANSFER_CANCEL => self.handle_cancel_envelope(envelope).await,
             EVENT_TRANSFER_PROGRESS => self.handle_progress_envelope(envelope),
+            EVENT_TRANSFER_RESUME_REQ => {
+                self.handle_resume_req_envelope(peer_device_id, envelope)
+                    .await;
+            }
+            EVENT_TRANSFER_RESUME_ACK => {
+                self.handle_resume_ack_envelope(envelope).await;
+            }
             _ => {}
         }
+    }
+
+    async fn handle_resume_req_envelope(&self, peer_device_id: String, envelope: WireEnvelope) {
+        let Some(transfer_id) = envelope
+            .payload
+            .get("transferId")
+            .or_else(|| envelope.payload.get("fileId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+        else {
+            return;
+        };
+        let batch_id = envelope
+            .payload
+            .get("batchId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let req_offset = envelope
+            .payload
+            .get("offsetBytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        let Some(server) = self.server.read().await.clone() else {
+            return;
+        };
+
+        // Case 1: Incoming upload with preserved `.lanbeam.part` on disk.
+        if let Some((actual_offset, _)) = self
+            .bridge
+            .prepare_resume_upload(&transfer_id, &peer_device_id)
+            .await
+        {
+            let mut payload = Map::new();
+            payload.insert("batchId".into(), json!(batch_id));
+            payload.insert("transferId".into(), json!(transfer_id));
+            payload.insert("fileId".into(), json!(transfer_id));
+            payload.insert("accepted".into(), json!(true));
+            payload.insert("offsetBytes".into(), json!(actual_offset));
+            let env = WireEnvelope::new(
+                Uuid::new_v4().to_string(),
+                EVENT_TRANSFER_RESUME_ACK,
+                self.clock.now_ms(),
+                payload,
+            );
+            let _ = server.send_to_client(&peer_device_id, &env).await;
+            return;
+        }
+
+        // Case 2: Outgoing download where the phone wants a fresh single-use Range ticket.
+        let source_opt = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|g| g.outbound_sources.get(&transfer_id).cloned());
+        if let Some((path, file_name, _rel, size_bytes, mime_type)) = source_opt {
+            let meta_ok = tokio::fs::metadata(&path)
+                .await
+                .is_ok_and(|m| m.is_file() && m.len() == size_bytes);
+            if meta_ok && req_offset < size_bytes {
+                let ticket = generate_nonce(24);
+                let _ = self
+                    .bridge
+                    .register_download_ticket(
+                        ticket.clone(),
+                        transfer_id.clone(),
+                        peer_device_id.clone(),
+                        path,
+                        file_name,
+                        size_bytes,
+                        Some(mime_type),
+                    )
+                    .await;
+                let mut payload = Map::new();
+                payload.insert("batchId".into(), json!(batch_id));
+                payload.insert("transferId".into(), json!(transfer_id));
+                payload.insert("fileId".into(), json!(transfer_id));
+                payload.insert("accepted".into(), json!(true));
+                payload.insert("offsetBytes".into(), json!(req_offset));
+                payload.insert("downloadTicket".into(), json!(ticket));
+                let env = WireEnvelope::new(
+                    Uuid::new_v4().to_string(),
+                    EVENT_TRANSFER_RESUME_ACK,
+                    self.clock.now_ms(),
+                    payload,
+                );
+                let _ = server.send_to_client(&peer_device_id, &env).await;
+                return;
+            }
+        }
+
+        let mut payload = Map::new();
+        payload.insert("batchId".into(), json!(batch_id));
+        payload.insert("transferId".into(), json!(transfer_id));
+        payload.insert("fileId".into(), json!(transfer_id));
+        payload.insert("accepted".into(), json!(false));
+        let env = WireEnvelope::new(
+            Uuid::new_v4().to_string(),
+            EVENT_TRANSFER_RESUME_ACK,
+            self.clock.now_ms(),
+            payload,
+        );
+        let _ = server.send_to_client(&peer_device_id, &env).await;
+    }
+
+    async fn handle_resume_ack_envelope(&self, envelope: WireEnvelope) {
+        let Some(transfer_id) = envelope
+            .payload
+            .get("transferId")
+            .or_else(|| envelope.payload.get("fileId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let accepted = envelope
+            .payload
+            .get("accepted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let now_ms = self.clock.now_ms();
+        let snapshot = {
+            let Ok(mut guard) = self.state.lock() else {
+                return;
+            };
+            if let Some(item) = guard
+                .items
+                .iter_mut()
+                .find(|i| i.transfer_id == transfer_id)
+            {
+                if accepted {
+                    item.status = TransferStatus::Transferring;
+                    if let Some(off) = envelope.payload.get("offsetBytes").and_then(Value::as_u64) {
+                        item.bytes_transferred = off.min(item.total_bytes);
+                    }
+                    item.error_message = None;
+                } else {
+                    item.status = TransferStatus::Failed;
+                    item.resumable = false;
+                    item.error_message = Some("Peer could not resume transfer.".into());
+                }
+                item.updated_at_ms = now_ms;
+            }
+            build_snapshot(&guard)
+        };
+        let _ = self.snapshot_tx.send(snapshot);
     }
 
     async fn handle_offer_envelope(&self, peer_device_id: String, envelope: WireEnvelope) {
@@ -735,10 +1024,17 @@ impl TransferService {
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
 
+            let relative_path = obj
+                .get("relativePath")
+                .and_then(Value::as_str)
+                .and_then(|raw| sanitize_relative_path(raw).ok())
+                .map(|segs| segs.join("/"));
+
             total_bytes = total_bytes.saturating_add(size_bytes);
             files.push(OfferedFileMeta {
                 transfer_id,
                 file_name: safe_name,
+                relative_path,
                 size_bytes,
                 mime_type,
                 download_ticket,
@@ -1026,7 +1322,7 @@ impl TransferService {
             let Ok(mut guard) = self.state.lock() else {
                 return;
             };
-            let speed = if ev.is_completed || ev.is_cancelled || ev.is_error {
+            let speed = if ev.is_completed || ev.is_cancelled || ev.is_paused || ev.is_error {
                 guard.speed_samples.remove(&ev.transfer_id);
                 0.0
             } else {
@@ -1068,6 +1364,13 @@ impl TransferService {
                     }
                 } else if ev.is_cancelled {
                     item.status = TransferStatus::Cancelled;
+                    item.resumable = false;
+                    item.speed_bytes_per_sec = 0.0;
+                    item.eta_seconds = None;
+                } else if ev.is_paused {
+                    item.status = TransferStatus::Paused;
+                    item.resumable = ev.resumable;
+                    item.error_message = ev.error_message.clone();
                     item.speed_bytes_per_sec = 0.0;
                     item.eta_seconds = None;
                 } else if ev.is_error {
@@ -1555,6 +1858,7 @@ mod tests {
                 files: vec![OfferedFileMeta {
                     transfer_id: "tx-1".into(),
                     file_name: "photo.jpg".into(),
+                    relative_path: None,
                     size_bytes: 2048,
                     mime_type: "image/jpeg".into(),
                     download_ticket: None,
@@ -1568,6 +1872,7 @@ mod tests {
                 direction: TransferDirection::Outgoing,
                 status: TransferStatus::AwaitingAccept,
                 file_name: "doc.pdf".into(),
+                relative_path: None,
                 mime_type: "application/pdf".into(),
                 peer_device_id: "phone-1".into(),
                 peer_device_name: "Phone".into(),
@@ -1575,6 +1880,7 @@ mod tests {
                 total_bytes: 4096,
                 speed_bytes_per_sec: 0.0,
                 eta_seconds: None,
+                resumable: false,
                 saved_path: None,
                 sha256: None,
                 error_message: None,
@@ -1604,6 +1910,7 @@ mod tests {
                 direction: TransferDirection::Incoming,
                 status: TransferStatus::Queued,
                 file_name: "video.mp4".into(),
+                relative_path: None,
                 mime_type: "video/mp4".into(),
                 peer_device_id: "phone-1".into(),
                 peer_device_name: "Phone".into(),
@@ -1611,6 +1918,7 @@ mod tests {
                 total_bytes: 4096,
                 speed_bytes_per_sec: 0.0,
                 eta_seconds: None,
+                resumable: false,
                 saved_path: None,
                 sha256: None,
                 error_message: None,

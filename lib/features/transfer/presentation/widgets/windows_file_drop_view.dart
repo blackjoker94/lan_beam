@@ -535,6 +535,14 @@ class _TransferPipelinePanel extends StatelessWidget {
                     peerDeviceId: item.peerDeviceId,
                     fileId: item.fileId,
                   ),
+                  onResume: item.status == TransferStatus.paused &&
+                          item.resumable
+                      ? () => context.read<TransferCubit>().resumeTransfer(
+                          batchId: item.batchId,
+                          peerDeviceId: item.peerDeviceId,
+                          fileId: item.fileId,
+                        )
+                      : null,
                   onOpen: item.savedPath != null
                       ? () => context
                             .read<TransferCubit>()

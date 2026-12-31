@@ -50,6 +50,11 @@ pub async fn cancel_transfer(state: State<'_, AppState>, transfer_id: String) ->
 }
 
 #[tauri::command]
+pub async fn resume_transfer(state: State<'_, AppState>, transfer_id: String) -> AppResult<()> {
+    state.hub.transfer().resume_transfer(&transfer_id).await
+}
+
+#[tauri::command]
 pub async fn change_download_directory(state: State<'_, AppState>) -> AppResult<String> {
     state.hub.transfer().change_download_directory().await
 }

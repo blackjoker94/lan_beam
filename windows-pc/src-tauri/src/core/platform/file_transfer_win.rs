@@ -10,6 +10,7 @@ pub struct PickedFileItem {
     pub file_name: String,
     pub size_bytes: u64,
     pub mime_type: String,
+    pub relative_path: Option<String>,
 }
 
 /// Infers a conservative MIME type from a file name's extension.
@@ -73,16 +74,26 @@ pub trait FileTransferPlatform: Send + Sync {
     fn show_in_folder(&self, path: &Path) -> AppResult<()>;
 }
 
-/// Recursively collects regular files from `paths` (single files or directories).
+/// Recursively collects regular files from `paths` (single files or directories),
+/// preserving POSIX-normalized `relative_path` for directory trees.
 pub fn collect_files_from_paths(paths: &[PathBuf]) -> AppResult<Vec<PickedFileItem>> {
     let mut results = Vec::new();
     for path in paths {
-        collect_path_recursive(path, &mut results)?;
+        let base_parent = if path.is_dir() {
+            path.parent().map(Path::to_path_buf)
+        } else {
+            None
+        };
+        collect_path_recursive(path, base_parent.as_deref(), &mut results)?;
     }
     Ok(results)
 }
 
-fn collect_path_recursive(path: &Path, out: &mut Vec<PickedFileItem>) -> AppResult<()> {
+fn collect_path_recursive(
+    path: &Path,
+    base_parent: Option<&Path>,
+    out: &mut Vec<PickedFileItem>,
+) -> AppResult<()> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| AppError::Storage(format!("Cannot inspect path {}: {e}", path.display())))?;
     // Skip symlinks to avoid looping or escaping user-selected directories.
@@ -97,11 +108,20 @@ fn collect_path_recursive(path: &Path, out: &mut Vec<PickedFileItem>) -> AppResu
             .ok_or_else(|| AppError::Validation(format!("Invalid file name: {}", path.display())))?
             .to_string();
         let mime_type = infer_mime_type_from_name(&file_name);
+        let relative_path = base_parent.and_then(|root| {
+            path.strip_prefix(root).ok().map(|rel| {
+                rel.components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        });
         out.push(PickedFileItem {
             path: path.to_path_buf(),
             file_name,
             size_bytes: meta.len(),
             mime_type,
+            relative_path,
         });
         return Ok(());
     }
@@ -118,7 +138,7 @@ fn collect_path_recursive(path: &Path, out: &mut Vec<PickedFileItem>) -> AppResu
         }
         children.sort();
         for child in children {
-            collect_path_recursive(&child, out)?;
+            collect_path_recursive(&child, base_parent, out)?;
         }
     }
     Ok(())

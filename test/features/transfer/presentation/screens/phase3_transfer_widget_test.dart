@@ -323,7 +323,8 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('1 shared file ready'), findsOneWidget);
-    expect(find.text('Pick Files, Photos or APK'), findsOneWidget);
+    expect(find.text('Pick Files'), findsOneWidget);
+    expect(find.text('Pick Folder'), findsOneWidget);
     expect(find.text('Install APK'), findsOneWidget);
   });
 }

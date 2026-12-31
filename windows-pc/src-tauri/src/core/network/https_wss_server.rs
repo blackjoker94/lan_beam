@@ -25,17 +25,20 @@ use crate::core::error::{AppError, AppResult};
 use crate::core::network::capture_routes::{
     CaptureBridge, MicChunkQuery, PeekQuery, ScreenshotQuery,
 };
+use crate::core::network::clipboard_routes::{ClipboardImageBridge, ClipboardImageQuery};
 use crate::core::network::file_stream_routes::{FileTransferBridge, UploadQuery};
 use crate::core::network::media_stream_routes::{BrowseQuery, MediaStreamBridge, StreamFileQuery};
 use crate::core::protocol::constants::{
     is_valid_port, is_valid_sha256_hex, supported_capabilities_vec, BEARER_PREFIX,
     DEFAULT_HTTPS_PORT, EVENT_SESSION_ACK, EVENT_SESSION_HELLO, EVENT_SESSION_UNPAIR,
     EVENT_SYSTEM_PING, EVENT_SYSTEM_PONG, HEADER_AUTHORIZATION, HEADER_DEVICE_ID,
-    MAX_CAM_FRAME_BYTES, MAX_MIC_HTTP_CHUNK_BYTES, MAX_PAIR_BODY_BYTES, MAX_WS_FRAME_BYTES,
-    PAIRING_MAX_ATTEMPTS, PAIRING_SESSION_TTL_SECS, PROTOCOL_VERSION, ROUTE_CAPTURE_CAM_FRAME,
-    ROUTE_CAPTURE_DISPLAYS, ROUTE_CAPTURE_MIC_CHUNK, ROUTE_CAPTURE_PEEK, ROUTE_CAPTURE_SCREENSHOT,
-    ROUTE_FILES_DOWNLOAD_PATTERN, ROUTE_FILES_UPLOAD, ROUTE_INFO, ROUTE_PAIR_COMPLETE, ROUTE_PING,
-    ROUTE_STREAM_BROWSE, ROUTE_STREAM_FILE, ROUTE_STREAM_ROOTS, ROUTE_UNPAIR, ROUTE_WS,
+    MAX_CAM_FRAME_BYTES, MAX_CLIPBOARD_IMAGE_BYTES, MAX_MIC_HTTP_CHUNK_BYTES, MAX_PAIR_BODY_BYTES,
+    MAX_WS_FRAME_BYTES, PAIRING_MAX_ATTEMPTS, PAIRING_SESSION_TTL_SECS, PROTOCOL_VERSION,
+    ROUTE_AUDIO_LISTEN, ROUTE_CAPTURE_CAM_FRAME, ROUTE_CAPTURE_DISPLAYS, ROUTE_CAPTURE_MIC_CHUNK,
+    ROUTE_CAPTURE_PEEK, ROUTE_CAPTURE_SCREENSHOT, ROUTE_CLIPBOARD_IMAGE,
+    ROUTE_CLIPBOARD_IMAGE_CURRENT, ROUTE_CLIPBOARD_IMAGE_PATTERN, ROUTE_FILES_DOWNLOAD_PATTERN,
+    ROUTE_FILES_UPLOAD, ROUTE_INFO, ROUTE_PAIR_COMPLETE, ROUTE_PING, ROUTE_STREAM_BROWSE,
+    ROUTE_STREAM_FILE, ROUTE_STREAM_ROOTS, ROUTE_UNPAIR, ROUTE_WS,
 };
 use crate::core::protocol::wire_envelope::WireEnvelope;
 use crate::core::security::cert_service::{build_tls13_server_config, DeviceIdentityMaterial};
@@ -121,6 +124,7 @@ struct ServerState {
     file_transfer_bridge: Arc<RwLock<Option<Arc<FileTransferBridge>>>>,
     media_stream_bridge: Arc<RwLock<Option<Arc<MediaStreamBridge>>>>,
     capture_bridge: Arc<RwLock<Option<Arc<CaptureBridge>>>>,
+    clipboard_image_bridge: Arc<RwLock<Option<Arc<ClipboardImageBridge>>>>,
 }
 
 enum SocketControl {
@@ -180,6 +184,7 @@ impl HttpsWssServer {
                 file_transfer_bridge: Arc::new(RwLock::new(None)),
                 media_stream_bridge: Arc::new(RwLock::new(None)),
                 capture_bridge: Arc::new(RwLock::new(None)),
+                clipboard_image_bridge: Arc::new(RwLock::new(None)),
             },
             handle: Handle::new(),
         }
@@ -195,6 +200,10 @@ impl HttpsWssServer {
 
     pub async fn set_capture_bridge(&self, bridge: Arc<CaptureBridge>) {
         *self.state.capture_bridge.write().await = Some(bridge);
+    }
+
+    pub async fn set_clipboard_image_bridge(&self, bridge: Arc<ClipboardImageBridge>) {
+        *self.state.clipboard_image_bridge.write().await = Some(bridge);
     }
 
     pub fn with_defaults(
@@ -240,6 +249,20 @@ impl HttpsWssServer {
             .route(ROUTE_CAPTURE_DISPLAYS, get(handle_capture_displays))
             .route(ROUTE_CAPTURE_SCREENSHOT, get(handle_capture_screenshot))
             .route(ROUTE_CAPTURE_PEEK, get(handle_capture_peek))
+            .route(ROUTE_AUDIO_LISTEN, get(handle_audio_listen))
+            .route(
+                ROUTE_CLIPBOARD_IMAGE,
+                post(handle_clipboard_image_upload)
+                    .layer(DefaultBodyLimit::max(MAX_CLIPBOARD_IMAGE_BYTES)),
+            )
+            .route(
+                ROUTE_CLIPBOARD_IMAGE_CURRENT,
+                get(handle_clipboard_image_current),
+            )
+            .route(
+                ROUTE_CLIPBOARD_IMAGE_PATTERN,
+                get(handle_clipboard_image_cached),
+            )
             .route(
                 ROUTE_CAPTURE_CAM_FRAME,
                 post(handle_capture_cam_frame).layer(DefaultBodyLimit::max(MAX_CAM_FRAME_BYTES)),
@@ -925,10 +948,14 @@ async fn handle_file_download(
     State(state): State<ServerState>,
     Extension(auth): Extension<AuthenticatedDeviceId>,
     ticket: AxumPath<String>,
+    headers: HeaderMap,
 ) -> Response {
     let bridge = state.file_transfer_bridge.read().await.clone();
     match bridge {
-        Some(b) => b.handle_download(&auth.0, ticket).await,
+        Some(b) => {
+            b.handle_download_with_headers(&auth.0, ticket, headers)
+                .await
+        }
         None => json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({ "error": "File transfer service unavailable." }),
@@ -1045,6 +1072,62 @@ async fn handle_capture_mic_chunk(
         None => json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({ "error": "Capture service unavailable." }),
+        ),
+    }
+}
+
+async fn handle_audio_listen(
+    State(state): State<ServerState>,
+    Extension(auth): Extension<AuthenticatedDeviceId>,
+) -> Response {
+    let bridge = state.capture_bridge.read().await.clone();
+    match bridge {
+        Some(b) => b.handle_audio_listen(&auth.0).await,
+        None => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Capture service unavailable." }),
+        ),
+    }
+}
+
+async fn handle_clipboard_image_upload(
+    State(state): State<ServerState>,
+    Extension(auth): Extension<AuthenticatedDeviceId>,
+    query: Query<ClipboardImageQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let bridge = state.clipboard_image_bridge.read().await.clone();
+    match bridge {
+        Some(b) => b.handle_upload_image(&auth.0, query, headers, body).await,
+        None => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Clipboard image service unavailable." }),
+        ),
+    }
+}
+
+async fn handle_clipboard_image_current(State(state): State<ServerState>) -> Response {
+    let bridge = state.clipboard_image_bridge.read().await.clone();
+    match bridge {
+        Some(b) => b.handle_get_current_image().await,
+        None => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Clipboard image service unavailable." }),
+        ),
+    }
+}
+
+async fn handle_clipboard_image_cached(
+    State(state): State<ServerState>,
+    image_id: AxumPath<String>,
+) -> Response {
+    let bridge = state.clipboard_image_bridge.read().await.clone();
+    match bridge {
+        Some(b) => b.handle_get_cached_image(image_id).await,
+        None => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "Clipboard image service unavailable." }),
         ),
     }
 }

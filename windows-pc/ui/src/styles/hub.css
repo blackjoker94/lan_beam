@@ -2774,3 +2774,171 @@ body {
   background: #07090d;
   border: 1px solid var(--border);
 }
+
+/* v2.1: Clipboard PNG Thumbnails */
+.clip-image-thumb {
+  width: 100%;
+  max-height: 168px;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  background: #07090d;
+  border: 1px solid var(--border);
+  margin: 8px 0 6px;
+}
+
+.clip-image-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+/* v2.1: Whole-Folder Drop Relative Path Chip */
+.drop-relpath-chip {
+  display: inline-block;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+/* v2.1: Custom Macro Deck */
+.input-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.macro-deck-card {
+  width: 100%;
+}
+
+.macro-deck-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.macro-deck-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.macro-tile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--radius-xl);
+  background: var(--recessed);
+  border: 1px solid var(--border);
+}
+
+.macro-tile-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-lg);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.macro-tile-trigger:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.macro-tile-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--pearl);
+}
+
+.macro-tile.accent-signal .macro-tile-dot,
+.macro-tile.accent-emerald .macro-tile-dot {
+  background: var(--signal);
+  box-shadow: 0 0 8px var(--signal);
+}
+
+.macro-tile.accent-cyan .macro-tile-dot {
+  background: var(--beacon-cyan);
+  box-shadow: 0 0 8px var(--beacon-cyan);
+}
+
+.macro-tile.accent-amber .macro-tile-dot {
+  background: var(--warning);
+}
+
+.macro-tile.accent-danger .macro-tile-dot {
+  background: var(--danger);
+}
+
+.macro-tile-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.macro-tile-label {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macro-tile-summary {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macro-tile-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.macro-tool-btn {
+  padding: 4px 7px;
+  min-width: 28px;
+  justify-content: center;
+}
+
+.macro-modal-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.macro-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.macro-mod-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

@@ -127,7 +127,7 @@ export async function onHubStateChanged(
 
 // Phase 2: Clipboard Beam & Quick URL Links
 
-export type BeamItemKind = "text" | "url";
+export type BeamItemKind = "text" | "url" | "image";
 export type BeamDirection = "incoming" | "outgoing";
 
 export type BeamTarget =
@@ -146,6 +146,11 @@ export interface ClipboardBeamItem {
   isAutoSync: boolean;
   isBroadcast: boolean;
   recipientCount: number;
+  imageId?: string | null;
+  imageWidth?: number | null;
+  imageHeight?: number | null;
+  imageSizeBytes?: number | null;
+  thumbnailBase64?: string | null;
 }
 
 export interface ClipboardSnapshot {
@@ -200,6 +205,26 @@ export async function clearClipboardHistory(): Promise<void> {
   return invoke<void>("clear_clipboard_history");
 }
 
+export async function pushClipboardImage(
+  target: BeamTarget,
+): Promise<ClipboardBeamItem> {
+  return invoke<ClipboardBeamItem>("push_clipboard_image", { target });
+}
+
+export async function pullClipboardImage(
+  peerDeviceId: string | null,
+): Promise<ClipboardBeamItem> {
+  return invoke<ClipboardBeamItem>("pull_clipboard_image", { peerDeviceId });
+}
+
+export async function copyImageLocally(imageId: string): Promise<void> {
+  return invoke<void>("copy_image_locally", { imageId });
+}
+
+export async function hasLocalClipboardImage(): Promise<boolean> {
+  return invoke<boolean>("has_local_clipboard_image");
+}
+
 export async function onClipboardStateChanged(
   handler: (snapshot: ClipboardSnapshot) => void,
 ): Promise<UnlistenFn> {
@@ -216,6 +241,7 @@ export type TransferStatus =
   | "queued"
   | "awaitingAccept"
   | "transferring"
+  | "paused"
   | "completed"
   | "cancelled"
   | "failed";
@@ -223,6 +249,7 @@ export type TransferStatus =
 export interface OfferedFileMeta {
   transferId: string;
   fileName: string;
+  relativePath?: string | null;
   sizeBytes: number;
   mimeType: string;
   downloadTicket?: string;
@@ -243,6 +270,7 @@ export interface TransferItem {
   direction: TransferDirection;
   status: TransferStatus;
   fileName: string;
+  relativePath?: string | null;
   mimeType: string;
   peerDeviceId: string;
   peerDeviceName: string;
@@ -250,6 +278,7 @@ export interface TransferItem {
   totalBytes: number;
   speedBytesPerSec: number;
   etaSeconds: number | null;
+  resumable?: boolean;
   savedPath: string | null;
   sha256: string | null;
   errorMessage: string | null;
@@ -294,6 +323,10 @@ export async function declineIncomingOffer(batchId: string): Promise<void> {
 
 export async function cancelTransfer(transferId: string): Promise<void> {
   return invoke<void>("cancel_transfer", { transferId });
+}
+
+export async function resumeTransfer(transferId: string): Promise<void> {
+  return invoke<void>("resume_transfer", { transferId });
 }
 
 export async function changeDownloadDirectory(): Promise<string> {
@@ -418,11 +451,51 @@ export type InputMovieHotkey =
   | "audio_track"
   | "screen_off";
 
+export type MacroModifier = "ctrl" | "shift" | "alt" | "win";
+
+export type SystemMacroKind =
+  | "lockPc"
+  | "screenOff"
+  | "toggleMute"
+  | "snippingTool"
+  | "displaySwitch"
+  | "taskManager";
+
+export type MacroAction =
+  | {
+      kind: "keyChord";
+      virtualKey: number;
+      modifiers: MacroModifier[];
+      keyLabel: string;
+    }
+  | {
+      kind: "launchApp";
+      exePath: string;
+      args: string[];
+    }
+  | {
+      kind: "openUrl";
+      url: string;
+    }
+  | {
+      kind: "systemAction";
+      action: SystemMacroKind;
+    };
+
+export interface CustomMacro {
+  id: string;
+  label: string;
+  icon: string;
+  accent: string;
+  action: MacroAction;
+}
+
 export interface InputSnapshot {
   transportMode: InputTransportMode;
   udpPort: number | null;
   eventsHandledCount: number;
   lastEventSummary: string;
+  macros: CustomMacro[];
 }
 
 export async function getInputSnapshot(): Promise<InputSnapshot> {
@@ -433,6 +506,32 @@ export async function triggerMovieHotkey(
   hotkey: InputMovieHotkey,
 ): Promise<InputSnapshot> {
   return invoke<InputSnapshot>("trigger_movie_hotkey", { hotkey });
+}
+
+export async function upsertCustomMacro(
+  macroDef: CustomMacro,
+): Promise<InputSnapshot> {
+  return invoke<InputSnapshot>("upsert_custom_macro", { macroDef });
+}
+
+export async function deleteCustomMacro(
+  macroId: string,
+): Promise<InputSnapshot> {
+  return invoke<InputSnapshot>("delete_custom_macro", { macroId });
+}
+
+export async function resetDefaultMacros(): Promise<InputSnapshot> {
+  return invoke<InputSnapshot>("reset_default_macros");
+}
+
+export async function triggerCustomMacro(
+  macroId: string,
+): Promise<InputSnapshot> {
+  return invoke<InputSnapshot>("trigger_custom_macro", { macroId });
+}
+
+export async function pickMacroExecutable(): Promise<string | null> {
+  return invoke<string | null>("pick_macro_executable");
 }
 
 export async function onInputStateChanged(
@@ -790,6 +889,25 @@ export interface CaptureSettings {
   allowLanMic: boolean;
   allowLanCam: boolean;
   monitorMicLocally: boolean;
+  allowPcAudioListen: boolean;
+}
+
+export interface ActiveAudioListenSession {
+  sessionId: string;
+  peerDeviceId: string;
+  peerDeviceName: string;
+  sampleRate: number;
+  channels: number;
+  startedAtMs: number;
+}
+
+export interface PcAudioListenStatus {
+  active: boolean;
+  listenerCount: number;
+  sampleRate: number;
+  channels: number;
+  vuLevel: number;
+  sessions: ActiveAudioListenSession[];
 }
 
 export interface ActivePeekSession {
@@ -830,6 +948,7 @@ export interface CaptureSnapshot {
   activePeeks: ActivePeekSession[];
   mic: LanMicStatus;
   cam: LanCamStatus;
+  audioListen: PcAudioListenStatus;
 }
 
 export interface LatestCamFrameView {
@@ -866,6 +985,12 @@ export async function stopLanMic(): Promise<CaptureSnapshot> {
 
 export async function stopLanCam(): Promise<CaptureSnapshot> {
   return invoke<CaptureSnapshot>("stop_lan_cam");
+}
+
+export async function stopPcAudioListen(
+  sessionId: string | null = null,
+): Promise<CaptureSnapshot> {
+  return invoke<CaptureSnapshot>("stop_pc_audio_listen", { sessionId });
 }
 
 export async function getLatestCamFrame(): Promise<LatestCamFrameView | null> {

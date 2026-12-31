@@ -96,6 +96,10 @@ pub fn run() {
             commands::clipboard_cmd::open_url_locally,
             commands::clipboard_cmd::set_auto_sync,
             commands::clipboard_cmd::clear_clipboard_history,
+            commands::clipboard_cmd::push_clipboard_image,
+            commands::clipboard_cmd::pull_clipboard_image,
+            commands::clipboard_cmd::copy_image_locally,
+            commands::clipboard_cmd::has_local_clipboard_image,
             commands::transfer_cmd::get_transfer_snapshot,
             commands::transfer_cmd::pick_and_send_files,
             commands::transfer_cmd::pick_and_send_folder,
@@ -103,6 +107,7 @@ pub fn run() {
             commands::transfer_cmd::accept_incoming_offer,
             commands::transfer_cmd::decline_incoming_offer,
             commands::transfer_cmd::cancel_transfer,
+            commands::transfer_cmd::resume_transfer,
             commands::transfer_cmd::change_download_directory,
             commands::transfer_cmd::open_transfer_file,
             commands::transfer_cmd::show_transfer_in_folder,
@@ -114,6 +119,11 @@ pub fn run() {
             commands::remote_cmd::cancel_power_timer,
             commands::input_cmd::get_input_snapshot,
             commands::input_cmd::trigger_movie_hotkey,
+            commands::input_cmd::upsert_custom_macro,
+            commands::input_cmd::delete_custom_macro,
+            commands::input_cmd::reset_default_macros,
+            commands::input_cmd::trigger_custom_macro,
+            commands::input_cmd::pick_macro_executable,
             commands::hud_cmd::get_hud_snapshot,
             commands::hud_cmd::refresh_hud,
             commands::hud_cmd::switch_audio_output,
@@ -145,6 +155,7 @@ pub fn run() {
             commands::capture_cmd::stop_lan_mic,
             commands::capture_cmd::stop_lan_cam,
             commands::capture_cmd::get_latest_cam_frame,
+            commands::capture_cmd::stop_pc_audio_listen,
         ])
         .setup(|app| {
             setup_tray(app.handle())?;

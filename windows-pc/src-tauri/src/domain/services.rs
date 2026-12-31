@@ -17,6 +17,7 @@ use crate::core::network::udp_discovery::{
 use crate::core::network::udp_input_listener::UdpInputListener;
 use crate::core::network::wol::UdpWolService;
 use crate::core::platform::audio_endpoints_win::WindowsAudioOutputService;
+use crate::core::platform::audio_loopback_win::WindowsWasapiLoopbackService;
 use crate::core::platform::audio_render_win::WindowsWasapiMicSink;
 use crate::core::platform::clipboard_win::{ClipboardProvider, UrlLauncher};
 use crate::core::platform::file_transfer_win::WindowsFileTransferPlatform;
@@ -41,7 +42,7 @@ use crate::domain::continuity_service::{
     ContinuityPeerContext, ContinuityService, OtpClipboardWriter,
 };
 use crate::domain::entities::{
-    CaptureSettings, ContinuitySettings, DiscoveredPeer, HubSnapshot, LocalDeviceInfo,
+    CaptureSettings, ContinuitySettings, CustomMacro, DiscoveredPeer, HubSnapshot, LocalDeviceInfo,
     MeshSyncRule, PairingSessionView, PeerConnectionStatus, PeerSessionView, PinnedMediaRoot,
     StoredTrustedDevice,
 };
@@ -81,6 +82,7 @@ struct HubCallbacks {
 struct RuntimePeerContext {
     runtime: Arc<StdMutex<RuntimeState>>,
     store: Arc<dyn CredentialStore>,
+    clipboard_ref: Arc<StdMutex<Option<Arc<ClipboardService>>>>,
 }
 
 impl ClipboardPeerContext for RuntimePeerContext {
@@ -189,6 +191,42 @@ impl InputPeerContext for RuntimePeerContext {
             .trusted_devices
             .get(device_id)
             .map(|d| d.auth_token.clone())
+    }
+
+    fn load_custom_macros(&self) -> Option<Vec<CustomMacro>> {
+        self.runtime
+            .lock()
+            .ok()
+            .and_then(|g| g.vault.custom_macros.clone())
+    }
+
+    fn save_custom_macros(&self, macros: Vec<CustomMacro>) -> AppResult<()> {
+        let mut guard = self
+            .runtime
+            .lock()
+            .map_err(|_| AppError::Internal("Hub state lock poisoned.".to_string()))?;
+        guard.vault.custom_macros = Some(macros);
+        self.store.save(&guard.vault)
+    }
+
+    fn open_macro_url(&self, url: &str) -> AppResult<()> {
+        let cb = self
+            .clipboard_ref
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| AppError::Platform("URL launcher not ready.".into()))?;
+        cb.open_url_locally(url)
+    }
+
+    fn pick_macro_app_path(&self) -> AppResult<Option<String>> {
+        let platform = WindowsFileTransferPlatform::new();
+        let files =
+            crate::core::platform::file_transfer_win::FileTransferPlatform::pick_files(&platform)?;
+        Ok(files
+            .into_iter()
+            .next()
+            .map(|f| f.path.to_string_lossy().to_string()))
     }
 }
 
@@ -626,9 +664,11 @@ impl HubService {
             last_error: None,
         }));
         let server = Arc::new(RwLock::new(None));
+        let clipboard_ref = Arc::new(StdMutex::new(None));
         let peer_ctx = Arc::new(RuntimePeerContext {
             runtime: Arc::clone(&runtime),
             store: Arc::clone(&store),
+            clipboard_ref: Arc::clone(&clipboard_ref),
         });
         let clipboard = Arc::new(ClipboardService::new(
             clipboard_provider,
@@ -636,6 +676,9 @@ impl HubService {
             Arc::clone(&server),
             Arc::clone(&peer_ctx) as Arc<dyn ClipboardPeerContext>,
         ));
+        if let Ok(mut g) = clipboard_ref.lock() {
+            *g = Some(Arc::clone(&clipboard));
+        }
         let transfer_platform: Arc<
             dyn crate::core::platform::file_transfer_win::FileTransferPlatform,
         > = Arc::new(WindowsFileTransferPlatform::new());
@@ -694,9 +737,10 @@ impl HubService {
             Arc::new(SystemClock),
             Arc::clone(&peer_ctx) as Arc<dyn StreamPeerContext>,
         ));
-        let capture = Arc::new(CaptureService::new(
+        let capture = Arc::new(CaptureService::with_audio_loopback(
             Arc::new(WindowsScreenCaptureService::new()),
             Arc::new(WindowsWasapiMicSink::new()),
+            Arc::new(WindowsWasapiLoopbackService::new()),
             Arc::clone(&server),
             peer_ctx as Arc<dyn CapturePeerContext>,
         ));
@@ -798,6 +842,7 @@ impl HubService {
         }
         self.clipboard.sync_auto_sync_from_context();
         self.continuity.sync_settings_from_context();
+        self.input.sync_macros_from_context();
         self.mesh.sync_from_context();
         self.stream.sync_from_context().await;
         let _ = self.transfer.initialize();
@@ -830,6 +875,9 @@ impl HubService {
             .await;
         server.set_media_stream_bridge(self.stream.bridge()).await;
         server.set_capture_bridge(self.capture.bridge()).await;
+        server
+            .set_clipboard_image_bridge(self.clipboard.image_bridge())
+            .await;
         self.transfer
             .start_bridge_listener(self.cancel_token.clone());
         self.stream.start_bridge_listener(self.cancel_token.clone());

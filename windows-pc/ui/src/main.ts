@@ -9,9 +9,11 @@ import {
   clearCompletedTransfers,
   clearMirroredNotifications,
   closePairingSession,
+  copyImageLocally,
   copyOtpToClipboard,
   copyTextLocally,
   declineIncomingOffer,
+  deleteCustomMacro,
   executeMediaCommand,
   formatIpcError,
   getCaptureSnapshot,
@@ -44,10 +46,13 @@ import {
   pairPcQrUri,
   pickAndSendFiles,
   pickAndSendFolder,
+  pickMacroExecutable,
   pickMediaRootFolder,
   pickSyncRuleFolder,
   pullClipboard,
+  pullClipboardImage,
   pushClipboard,
+  pushClipboardImage,
   quitApp,
   readLocalClipboard,
   refreshDiscovery,
@@ -55,6 +60,8 @@ import {
   refreshRemoteState,
   removePinnedMediaRoot,
   removeSyncRule,
+  resetDefaultMacros,
+  resumeTransfer,
   ringPhone,
   schedulePowerTimer,
   selectActiveTarget,
@@ -64,6 +71,7 @@ import {
   showTransferInFolder,
   stopLanCam,
   stopLanMic,
+  stopPcAudioListen,
   stopPhoneRing,
   stopScreenPeek,
   stopStreamSession,
@@ -71,10 +79,12 @@ import {
   togglePinnedMediaRoot,
   toggleSyncRule,
   triggerBeamFolderScan,
+  triggerCustomMacro,
   triggerMovieHotkey,
   unpairDevice,
   updateCaptureSettings,
   updateContinuitySettings,
+  upsertCustomMacro,
   wakeDevice,
 } from "./ipc/tauri_bridge";
 import { ClipboardView } from "./views/clipboard/clipboard_view";
@@ -172,6 +182,34 @@ async function bootstrap(): Promise<void> {
         return null;
       }
     },
+    onPushClipboardImage: async (target) => {
+      try {
+        await pushClipboardImage(target);
+        view.showToast("Clipboard PNG beamed over TLS 1.3.");
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+      }
+    },
+    onPullClipboardImage: async (peerDeviceId) => {
+      try {
+        const item = await pullClipboardImage(peerDeviceId);
+        view.showToast(`Pulled image from ${item.peerDeviceName}.`);
+        return item;
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+        return null;
+      }
+    },
+    onCopyImageLocally: async (imageId) => {
+      try {
+        await copyImageLocally(imageId);
+        view.showToast("Image copied to Windows clipboard.");
+        return true;
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+        return false;
+      }
+    },
     onSendUrl: async (url, target) => {
       try {
         await sendUrl(url, target);
@@ -191,8 +229,10 @@ async function bootstrap(): Promise<void> {
       try {
         await copyTextLocally(text);
         view.showToast("Copied to Windows clipboard.");
+        return true;
       } catch (err) {
         view.showToast(formatIpcError(err), true);
+        return false;
       }
     },
     onSetAutoSync: async (peerDeviceId, enabled) => {
@@ -262,6 +302,14 @@ async function bootstrap(): Promise<void> {
       try {
         await cancelTransfer(transferId);
         view.showToast("Transfer cancelled.");
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+      }
+    },
+    onResumeTransfer: async (transferId) => {
+      try {
+        await resumeTransfer(transferId);
+        view.showToast("Resuming transfer…");
       } catch (err) {
         view.showToast(formatIpcError(err), true);
       }
@@ -341,6 +389,45 @@ async function bootstrap(): Promise<void> {
         await triggerMovieHotkey(hotkey);
       } catch (err) {
         view.showToast(formatIpcError(err), true);
+      }
+    },
+    onTriggerMacro: async (macroId) => {
+      try {
+        await triggerCustomMacro(macroId);
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+      }
+    },
+    onUpsertMacro: async (macroDef) => {
+      try {
+        await upsertCustomMacro(macroDef);
+        view.showToast(`Saved macro "${macroDef.label}".`);
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+      }
+    },
+    onDeleteMacro: async (macroId) => {
+      try {
+        await deleteCustomMacro(macroId);
+        view.showToast("Macro removed.");
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+      }
+    },
+    onResetDefaultMacros: async () => {
+      try {
+        await resetDefaultMacros();
+        view.showToast("Starter macros restored.");
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+      }
+    },
+    onPickMacroExecutable: async () => {
+      try {
+        return await pickMacroExecutable();
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+        return null;
       }
     },
   });
@@ -541,6 +628,14 @@ async function bootstrap(): Promise<void> {
       try {
         await stopLanCam();
         view.showToast("LAN Cam stopped.");
+      } catch (err) {
+        view.showToast(formatIpcError(err), true);
+      }
+    },
+    onStopPcAudioListen: async (sessionId) => {
+      try {
+        await stopPcAudioListen(sessionId ?? null);
+        view.showToast("Private Listening stopped.");
       } catch (err) {
         view.showToast(formatIpcError(err), true);
       }

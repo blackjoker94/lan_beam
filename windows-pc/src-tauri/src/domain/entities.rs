@@ -173,6 +173,7 @@ pub struct HubSnapshot {
 pub enum BeamItemKind {
     Text,
     Url,
+    Image,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +210,16 @@ pub struct ClipboardBeamItem {
     pub is_auto_sync: bool,
     pub is_broadcast: bool,
     pub recipient_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_size_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_base64: Option<String>,
 }
 
 impl fmt::Debug for ClipboardBeamItem {
@@ -219,6 +230,11 @@ impl fmt::Debug for ClipboardBeamItem {
             .field("direction", &self.direction)
             .field("length", &self.content.len())
             .field("content", &"[REDACTED]")
+            .field("image_id", &self.image_id)
+            .field(
+                "thumbnail_base64",
+                &self.thumbnail_base64.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("peer_device_id", &self.peer_device_id)
             .field("is_auto_sync", &self.is_auto_sync)
             .finish()
@@ -246,6 +262,7 @@ pub enum TransferStatus {
     Queued,
     AwaitingAccept,
     Transferring,
+    Paused,
     Completed,
     Cancelled,
     Failed,
@@ -258,6 +275,8 @@ pub enum TransferStatus {
 pub struct OfferedFileMeta {
     pub transfer_id: String,
     pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
     pub size_bytes: u64,
     #[serde(default)]
     pub mime_type: String,
@@ -301,6 +320,8 @@ pub struct TransferItem {
     pub direction: TransferDirection,
     pub status: TransferStatus,
     pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
     pub mime_type: String,
     pub peer_device_id: String,
     pub peer_device_name: String,
@@ -308,6 +329,8 @@ pub struct TransferItem {
     pub total_bytes: u64,
     pub speed_bytes_per_sec: f64,
     pub eta_seconds: Option<u64>,
+    #[serde(default)]
+    pub resumable: bool,
     pub saved_path: Option<String>,
     pub sha256: Option<String>,
     pub error_message: Option<String>,
@@ -480,6 +503,239 @@ impl InputMovieHotkey {
     }
 }
 
+/// Modifier key allowed in Custom Macro key chords.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MacroModifier {
+    Ctrl,
+    Shift,
+    Alt,
+    Win,
+}
+
+impl MacroModifier {
+    pub fn virtual_key(self) -> u16 {
+        match self {
+            Self::Ctrl => 0x11,  // VK_CONTROL
+            Self::Shift => 0x10, // VK_SHIFT
+            Self::Alt => 0x12,   // VK_MENU
+            Self::Win => 0x5B,   // VK_LWIN
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl",
+            Self::Shift => "Shift",
+            Self::Alt => "Alt",
+            Self::Win => "Win",
+        }
+    }
+}
+
+/// Safe whitelisted Windows system action triggered by a Custom Macro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SystemMacroKind {
+    LockPc,
+    ScreenOff,
+    ToggleMute,
+    SnippingTool,
+    DisplaySwitch,
+    TaskManager,
+}
+
+impl SystemMacroKind {
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::LockPc => "System · Lock",
+            Self::ScreenOff => "Monitor Off",
+            Self::ToggleMute => "System · Mute",
+            Self::SnippingTool => "Win+Shift+S",
+            Self::DisplaySwitch => "Win+P",
+            Self::TaskManager => "Ctrl+Shift+Esc",
+        }
+    }
+}
+
+/// Typed action backing a PC-owned Custom Macro Deck tile.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MacroAction {
+    #[serde(rename_all = "camelCase")]
+    KeyChord {
+        virtual_key: u16,
+        #[serde(default)]
+        modifiers: Vec<MacroModifier>,
+        key_label: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    LaunchApp {
+        exe_path: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OpenUrl { url: String },
+    #[serde(rename_all = "camelCase")]
+    SystemAction { action: SystemMacroKind },
+}
+
+impl fmt::Debug for MacroAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyChord {
+                virtual_key,
+                modifiers,
+                key_label,
+            } => f
+                .debug_struct("KeyChord")
+                .field("virtual_key", virtual_key)
+                .field("modifiers", modifiers)
+                .field("key_label", key_label)
+                .finish(),
+            Self::LaunchApp { .. } => f
+                .debug_struct("LaunchApp")
+                .field("exe_path", &"[REDACTED]")
+                .finish(),
+            Self::OpenUrl { .. } => f
+                .debug_struct("OpenUrl")
+                .field("url", &"[REDACTED]")
+                .finish(),
+            Self::SystemAction { action } => f
+                .debug_struct("SystemAction")
+                .field("action", action)
+                .finish(),
+        }
+    }
+}
+
+impl MacroAction {
+    /// Human-readable shortcut badge safe to share with Android (never leaks local paths).
+    pub fn remote_summary(&self) -> String {
+        match self {
+            Self::KeyChord {
+                modifiers,
+                key_label,
+                ..
+            } => {
+                let mut parts: Vec<String> =
+                    modifiers.iter().map(|m| m.label().to_string()).collect();
+                parts.push(key_label.clone());
+                parts.join("+")
+            }
+            Self::LaunchApp { exe_path, .. } => {
+                let name = std::path::Path::new(exe_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("App");
+                format!("Launch · {name}")
+            }
+            Self::OpenUrl { .. } => "Open Link".to_string(),
+            Self::SystemAction { action } => action.summary().to_string(),
+        }
+    }
+}
+
+/// PC-owned, DPAPI-persisted Custom Macro Deck tile definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomMacro {
+    pub id: String,
+    pub label: String,
+    pub icon: String,
+    pub accent: String,
+    pub action: MacroAction,
+}
+
+impl CustomMacro {
+    pub fn to_remote_view(&self) -> RemoteMacroView {
+        RemoteMacroView {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            icon: self.icon.clone(),
+            accent: self.accent.clone(),
+            action_summary: self.action.remote_summary(),
+        }
+    }
+}
+
+/// Safe LAN projection of a `CustomMacro` sent to Android (no raw local paths or URLs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteMacroView {
+    pub id: String,
+    pub label: String,
+    pub icon: String,
+    pub accent: String,
+    pub action_summary: String,
+}
+
+/// Built-in starter macros loaded when the DPAPI vault has `custom_macros: None`.
+pub fn default_starter_macros() -> Vec<CustomMacro> {
+    vec![
+        CustomMacro {
+            id: "macro-lock-pc".to_string(),
+            label: "Lock PC".to_string(),
+            icon: "lock".to_string(),
+            accent: "neutral".to_string(),
+            action: MacroAction::SystemAction {
+                action: SystemMacroKind::LockPc,
+            },
+        },
+        CustomMacro {
+            id: "macro-snip-tool".to_string(),
+            label: "Snipping Tool".to_string(),
+            icon: "crop".to_string(),
+            accent: "cyan".to_string(),
+            action: MacroAction::SystemAction {
+                action: SystemMacroKind::SnippingTool,
+            },
+        },
+        CustomMacro {
+            id: "macro-display-switch".to_string(),
+            label: "Switch Display".to_string(),
+            icon: "monitor".to_string(),
+            accent: "neutral".to_string(),
+            action: MacroAction::SystemAction {
+                action: SystemMacroKind::DisplaySwitch,
+            },
+        },
+        CustomMacro {
+            id: "macro-discord-mute".to_string(),
+            label: "Discord Mute".to_string(),
+            icon: "mic_off".to_string(),
+            accent: "emerald".to_string(),
+            action: MacroAction::KeyChord {
+                virtual_key: 0x4D, // M
+                modifiers: vec![MacroModifier::Ctrl, MacroModifier::Shift],
+                key_label: "M".to_string(),
+            },
+        },
+        CustomMacro {
+            id: "macro-show-desktop".to_string(),
+            label: "Show Desktop".to_string(),
+            icon: "desktop".to_string(),
+            accent: "neutral".to_string(),
+            action: MacroAction::KeyChord {
+                virtual_key: 0x44, // D
+                modifiers: vec![MacroModifier::Win],
+                key_label: "D".to_string(),
+            },
+        },
+        CustomMacro {
+            id: "macro-screen-off".to_string(),
+            label: "Screen Off".to_string(),
+            icon: "power".to_string(),
+            accent: "danger".to_string(),
+            action: MacroAction::SystemAction {
+                action: SystemMacroKind::ScreenOff,
+            },
+        },
+    ]
+}
+
 /// Reactive snapshot pushed to WebView2 via `input://state-changed`.
 /// Never contains typed text content — `last_event_summary` reports char counts only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +745,8 @@ pub struct InputSnapshot {
     pub udp_port: Option<u16>,
     pub events_handled_count: u64,
     pub last_event_summary: String,
+    #[serde(default)]
+    pub macros: Vec<CustomMacro>,
 }
 
 impl Default for InputSnapshot {
@@ -498,6 +756,7 @@ impl Default for InputSnapshot {
             udp_port: None,
             events_handled_count: 0,
             last_event_summary: "Ready".to_string(),
+            macros: Vec::new(),
         }
     }
 }
@@ -841,7 +1100,12 @@ pub struct StreamSnapshot {
     pub active_sessions: Vec<ActiveStreamSession>,
 }
 
-/// User-controlled privacy & routing settings for Phase 10 (`v2.0`) Capture & LAN Mic/Cam.
+fn default_true() -> bool {
+    true
+}
+
+/// User-controlled privacy & routing settings for Phase 10 (`v2.0`) Capture & LAN Mic/Cam
+/// plus v2.1 Private Listening (`PC Audio -> Phone`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureSettings {
@@ -850,6 +1114,8 @@ pub struct CaptureSettings {
     pub allow_lan_cam: bool,
     /// Defaults to `false` to prevent acoustic speaker feedback howl.
     pub monitor_mic_locally: bool,
+    #[serde(default = "default_true")]
+    pub allow_pc_audio_listen: bool,
 }
 
 impl Default for CaptureSettings {
@@ -859,6 +1125,45 @@ impl Default for CaptureSettings {
             allow_lan_mic: true,
             allow_lan_cam: true,
             monitor_mic_locally: false,
+            allow_pc_audio_listen: true,
+        }
+    }
+}
+
+/// Active Private Listening (`PC Audio -> Phone`) stream session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveAudioListenSession {
+    pub session_id: String,
+    pub peer_device_id: String,
+    pub peer_device_name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub started_at_ms: i64,
+}
+
+/// Live Private Listening status shown on the Windows PC Hub.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcAudioListenStatus {
+    pub active: bool,
+    pub listener_count: usize,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub vu_level: f32,
+    #[serde(default)]
+    pub sessions: Vec<ActiveAudioListenSession>,
+}
+
+impl Default for PcAudioListenStatus {
+    fn default() -> Self {
+        Self {
+            active: false,
+            listener_count: 0,
+            sample_rate: 48_000,
+            channels: 2,
+            vu_level: 0.0,
+            sessions: Vec::new(),
         }
     }
 }
@@ -973,4 +1278,6 @@ pub struct CaptureSnapshot {
     pub active_peeks: Vec<ActivePeekSession>,
     pub mic: LanMicStatus,
     pub cam: LanCamStatus,
+    #[serde(default)]
+    pub audio_listen: PcAudioListenStatus,
 }

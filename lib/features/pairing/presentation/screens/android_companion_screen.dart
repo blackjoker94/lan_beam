@@ -5,6 +5,8 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/lanbeam_card.dart';
 import '../../../../core/widgets/signal_bars_icon.dart';
 import '../../../../core/widgets/status_pill.dart';
+import '../../../bridge/presentation/cubit/background_bridge_cubit.dart';
+import '../../../bridge/presentation/cubit/background_bridge_state.dart';
 import '../../../clipboard/presentation/cubit/clipboard_cubit.dart';
 import '../../../clipboard/presentation/cubit/clipboard_state.dart';
 import '../../../clipboard/presentation/widgets/android_beam_view.dart';
@@ -89,7 +91,17 @@ class _AndroidCompanionScreenState extends State<AndroidCompanionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BlocSelector<BackgroundBridgeCubit, BackgroundBridgeState, bool>(
+      selector: (state) =>
+          state is BackgroundBridgeLoaded && state.status.isServiceRunning,
+      builder: (context, isBridgeActive) => PopScope(
+        canPop: !isBridgeActive,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            context.read<BackgroundBridgeCubit>().moveToBackground();
+          }
+        },
+        child: Scaffold(
       backgroundColor: AppColors.canvas,
       body: Stack(
         fit: StackFit.expand,
@@ -247,6 +259,21 @@ class _AndroidCompanionScreenState extends State<AndroidCompanionScreen> {
                     context.read<ContinuityCubit>().clearActionMessages();
                   },
                 ),
+                BlocListener<BackgroundBridgeCubit, BackgroundBridgeState>(
+                  listenWhen: (prev, curr) =>
+                      curr is BackgroundBridgeLoaded &&
+                      (curr.actionError != null ||
+                          curr.actionSuccessMessage != null),
+                  listener: (context, state) {
+                    if (state is! BackgroundBridgeLoaded) return;
+                    final msg = state.actionError ?? state.actionSuccessMessage;
+                    if (msg == null) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(msg)),
+                    );
+                    context.read<BackgroundBridgeCubit>().clearActionMessages();
+                  },
+                ),
               ],
               child: Column(
                 children: [
@@ -372,6 +399,8 @@ class _AndroidCompanionScreenState extends State<AndroidCompanionScreen> {
             ),
           ),
         ],
+      ),
+        ),
       ),
     );
   }

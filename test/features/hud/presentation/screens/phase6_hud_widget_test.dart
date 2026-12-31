@@ -13,6 +13,9 @@ import 'package:lan_beam/features/capture/presentation/cubit/capture_cubit.dart'
 import 'package:lan_beam/features/capture/presentation/cubit/capture_state.dart';
 import 'package:lan_beam/features/clipboard/presentation/cubit/clipboard_cubit.dart';
 import 'package:lan_beam/features/clipboard/presentation/cubit/clipboard_state.dart';
+import 'package:lan_beam/features/bridge/domain/entity/background_bridge_models.dart';
+import 'package:lan_beam/features/bridge/presentation/cubit/background_bridge_cubit.dart';
+import 'package:lan_beam/features/bridge/presentation/cubit/background_bridge_state.dart';
 import 'package:lan_beam/features/continuity/presentation/cubit/continuity_cubit.dart';
 import 'package:lan_beam/features/continuity/presentation/cubit/continuity_state.dart';
 import 'package:lan_beam/features/hud/domain/entity/hud_models.dart';
@@ -53,6 +56,8 @@ class MockHudRepo extends Mock implements HudRepo {}
 
 class MockContinuityCubit extends Mock implements ContinuityCubit {}
 
+class MockBackgroundBridgeCubit extends Mock implements BackgroundBridgeCubit {}
+
 class MockAutoBackupCubit extends Mock implements AutoBackupCubit {}
 
 class MockStreamBrowserCubit extends Mock implements StreamBrowserCubit {}
@@ -67,6 +72,7 @@ void main() {
   late MockInputCubit inputCubit;
   late MockHudRepo hudRepo;
   late MockContinuityCubit continuityCubit;
+  late MockBackgroundBridgeCubit bridgeCubit;
   late MockAutoBackupCubit autoBackupCubit;
   late MockStreamBrowserCubit streamBrowserCubit;
   late MockCaptureCubit captureCubit;
@@ -127,6 +133,15 @@ void main() {
     when(() => continuityCubit.state).thenReturn(const ContinuityLoaded());
     when(() => continuityCubit.stream).thenAnswer((_) => const Stream.empty());
     when(() => continuityCubit.close()).thenAnswer((_) async {});
+    bridgeCubit = MockBackgroundBridgeCubit();
+    when(() => bridgeCubit.state).thenReturn(
+      const BackgroundBridgeLoaded(
+        settings: BackgroundBridgeSettings(),
+        status: BackgroundBridgeStatus(),
+      ),
+    );
+    when(() => bridgeCubit.stream).thenAnswer((_) => const Stream.empty());
+    when(() => bridgeCubit.close()).thenAnswer((_) async {});
     autoBackupCubit = MockAutoBackupCubit();
     when(() => autoBackupCubit.state).thenReturn(
       const AutoBackupLoaded(rules: [], status: AutoBackupStatus()),
@@ -257,6 +272,7 @@ void main() {
       BlocProvider<InputCubit>.value(value: inputCubit),
       BlocProvider(create: (_) => HudCubit(hudRepo)..initialize()),
       BlocProvider<ContinuityCubit>.value(value: continuityCubit),
+      BlocProvider<BackgroundBridgeCubit>.value(value: bridgeCubit),
       BlocProvider<AutoBackupCubit>.value(value: autoBackupCubit),
       BlocProvider<StreamBrowserCubit>.value(value: streamBrowserCubit),
       BlocProvider<CaptureCubit>.value(value: captureCubit),

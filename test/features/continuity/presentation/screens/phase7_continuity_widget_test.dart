@@ -14,6 +14,9 @@ import 'package:lan_beam/features/clipboard/presentation/cubit/clipboard_cubit.d
 import 'package:lan_beam/features/clipboard/presentation/cubit/clipboard_state.dart';
 import 'package:lan_beam/features/continuity/domain/entity/continuity_models.dart';
 import 'package:lan_beam/features/continuity/domain/repo/continuity_repo.dart';
+import 'package:lan_beam/features/bridge/domain/entity/background_bridge_models.dart';
+import 'package:lan_beam/features/bridge/presentation/cubit/background_bridge_cubit.dart';
+import 'package:lan_beam/features/bridge/presentation/cubit/background_bridge_state.dart';
 import 'package:lan_beam/features/continuity/presentation/cubit/continuity_cubit.dart';
 import 'package:lan_beam/features/hud/presentation/cubit/hud_cubit.dart';
 import 'package:lan_beam/features/hud/presentation/cubit/hud_state.dart';
@@ -58,6 +61,8 @@ class MockStreamBrowserCubit extends Mock implements StreamBrowserCubit {}
 
 class MockCaptureCubit extends Mock implements CaptureCubit {}
 
+class MockBackgroundBridgeCubit extends Mock implements BackgroundBridgeCubit {}
+
 void main() {
   late MockPairingRepo pairingRepo;
   late MockClipboardCubit clipboardCubit;
@@ -69,6 +74,7 @@ void main() {
   late MockAutoBackupCubit autoBackupCubit;
   late MockStreamBrowserCubit streamBrowserCubit;
   late MockCaptureCubit captureCubit;
+  late MockBackgroundBridgeCubit bridgeCubit;
   late StreamController<List<DiscoveredPeer>> peersCtrl;
   late StreamController<PairingSession?> sessionCtrl;
   late StreamController<List<PeerSessionState>> poolCtrl;
@@ -155,6 +161,15 @@ void main() {
     when(() => captureCubit.state).thenReturn(const CaptureIdle());
     when(() => captureCubit.stream).thenAnswer((_) => const Stream.empty());
     when(() => captureCubit.close()).thenAnswer((_) async {});
+    bridgeCubit = MockBackgroundBridgeCubit();
+    when(() => bridgeCubit.state).thenReturn(
+      const BackgroundBridgeLoaded(
+        settings: BackgroundBridgeSettings(),
+        status: BackgroundBridgeStatus(),
+      ),
+    );
+    when(() => bridgeCubit.stream).thenAnswer((_) => const Stream.empty());
+    when(() => bridgeCubit.close()).thenAnswer((_) async {});
     peersCtrl = StreamController<List<DiscoveredPeer>>.broadcast();
     sessionCtrl = StreamController<PairingSession?>.broadcast();
     poolCtrl = StreamController<List<PeerSessionState>>.broadcast();
@@ -252,6 +267,7 @@ void main() {
       BlocProvider<AutoBackupCubit>.value(value: autoBackupCubit),
       BlocProvider<StreamBrowserCubit>.value(value: streamBrowserCubit),
       BlocProvider<CaptureCubit>.value(value: captureCubit),
+      BlocProvider<BackgroundBridgeCubit>.value(value: bridgeCubit),
     ],
     child: MaterialApp(theme: AppTheme.darkTheme, home: home),
   );

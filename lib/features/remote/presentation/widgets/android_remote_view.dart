@@ -4,6 +4,9 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/lanbeam_card.dart';
 import '../../../../core/widgets/status_pill.dart';
+import '../../../bridge/presentation/cubit/background_bridge_cubit.dart';
+import '../../../input/domain/entity/trackpad_input_models.dart';
+import '../../../input/presentation/cubit/input_cubit.dart';
 import '../../../input/presentation/widgets/android_trackpad_view.dart';
 import '../../../pairing/domain/entity/peer_session_status.dart';
 import '../../../pairing/presentation/cubit/session_pool_cubit.dart';
@@ -385,6 +388,8 @@ class _AndroidRemoteViewState extends State<AndroidRemoteView> {
                   100.0,
                 );
             final controlsEnabled = active.isOnline;
+            final canWakeScreen =
+                active.isOnline || (active.device.macAddress?.isNotEmpty ?? false);
 
             return SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(
@@ -474,6 +479,22 @@ class _AndroidRemoteViewState extends State<AndroidRemoteView> {
                         context.read<RemoteCubit>().sendMediaAction(
                           targetDeviceId: targetId,
                           action: action,
+                        ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+
+                  // Tactile Display Wake Bar (v2.2)
+                  _DisplayWakeBar(
+                    wakeEnabled: canWakeScreen,
+                    screenOffEnabled: controlsEnabled,
+                    onWakeScreen: () => context
+                        .read<BackgroundBridgeCubit>()
+                        .wakePcScreenWithVibrate(targetId),
+                    onScreenOff: () => context
+                        .read<InputCubit>()
+                        .triggerHotkey(
+                          targetDeviceId: targetId,
+                          hotkey: InputMovieHotkey.screenOff,
                         ),
                   ),
                   const SizedBox(height: AppSpacing.md),
@@ -893,6 +914,112 @@ class _SeekKeycapButton extends StatelessWidget {
           style: AppTextStyles.mono(fontSize: 12.5, fontWeight: FontWeight.w600),
         ),
       ),
+    );
+  }
+}
+
+class _DisplayWakeBar extends StatelessWidget {
+  final bool wakeEnabled;
+  final bool screenOffEnabled;
+  final VoidCallback onWakeScreen;
+  final VoidCallback onScreenOff;
+
+  const _DisplayWakeBar({
+    required this.wakeEnabled,
+    required this.screenOffEnabled,
+    required this.onWakeScreen,
+    required this.onScreenOff,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: SizedBox(
+            height: 54,
+            child: FilledButton(
+              onPressed: wakeEnabled ? onWakeScreen : null,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.pearl,
+                foregroundColor: AppColors.textOnPearl,
+                disabledBackgroundColor: AppColors.elevated,
+                disabledForegroundColor: AppColors.textMuted,
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadii.xl),
+                  side: BorderSide(
+                    color: wakeEnabled ? AppColors.signal : AppColors.border,
+                    width: 1.2,
+                  ),
+                ),
+              ),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.wb_sunny_outlined, size: 19),
+                  SizedBox(width: AppSpacing.sm),
+                  Flexible(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Wake PC Screen',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.1,
+                          ),
+                        ),
+                        Text(
+                          'Vibrate + Wake',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.1,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.sm),
+        SizedBox(
+          height: 54,
+          child: OutlinedButton(
+            onPressed: screenOffEnabled ? onScreenOff : null,
+            style: OutlinedButton.styleFrom(
+              backgroundColor: AppColors.dangerTint,
+              foregroundColor: AppColors.danger,
+              disabledBackgroundColor: AppColors.recessed,
+              disabledForegroundColor: AppColors.textMuted,
+              side: BorderSide(
+                color: screenOffEnabled
+                    ? const Color(0x57F87171)
+                    : AppColors.border,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadii.xl),
+              ),
+            ),
+            child: const Text(
+              'Screen Off',
+              maxLines: 1,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

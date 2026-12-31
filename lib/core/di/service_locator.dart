@@ -2,6 +2,10 @@ import 'dart:io';
 
 import 'package:get_it/get_it.dart';
 
+import '../../features/bridge/data/datasource/background_bridge_prefs_datasource.dart';
+import '../../features/bridge/data/repo/background_bridge_repo_impl.dart';
+import '../../features/bridge/domain/repo/background_bridge_repo.dart';
+import '../../features/bridge/presentation/cubit/background_bridge_cubit.dart';
 import '../../features/browser/data/repo/stream_browser_repo_impl.dart';
 import '../../features/browser/domain/repo/stream_browser_repo.dart';
 import '../../features/browser/presentation/cubit/stream_browser_cubit.dart';
@@ -50,6 +54,7 @@ import '../network/udp_input_channel.dart';
 import '../network/wol_service.dart';
 import '../platform/android_capture_service.dart';
 import '../platform/audio_output_service.dart';
+import '../platform/background_bridge_service.dart';
 import '../platform/continuity_platform_service.dart';
 import '../platform/external_url_launcher_service.dart';
 import '../platform/file_transfer_platform_service.dart';
@@ -185,6 +190,14 @@ Future<void> configureDependencies() async {
         ? MethodChannelAndroidCaptureService()
         : const NoopAndroidCaptureService(),
   );
+  getIt.registerLazySingleton<BackgroundBridgeService>(
+    () => Platform.isAndroid
+        ? MethodChannelBackgroundBridgeService()
+        : const NoopBackgroundBridgeService(),
+  );
+  getIt.registerLazySingleton<BackgroundBridgePrefsDataSource>(
+    () => const SharedPrefsBackgroundBridgePrefsDataSource(),
+  );
 
   getIt.registerLazySingleton<PairingRepo>(
     () => PairingRepoImpl(
@@ -290,6 +303,20 @@ Future<void> configureDependencies() async {
       filePlatform: getIt<FileTransferPlatformService>(),
     ),
   );
+  getIt.registerLazySingleton<BackgroundBridgeRepo>(
+    () => BackgroundBridgeRepoImpl(
+      bridgeService: getIt<BackgroundBridgeService>(),
+      prefs: getIt<BackgroundBridgePrefsDataSource>(),
+      pairingRepo: getIt<PairingRepo>(),
+      remoteRepo: getIt<RemoteRepo>(),
+      captureRepo: getIt<CaptureRepo>(),
+      inputRepo: getIt<InputRepo>(),
+      clipboardRepo: getIt<ClipboardRepo>(),
+      hudRepo: getIt<HudRepo>(),
+      isAndroidMode: Platform.isAndroid,
+      coldStartConnectTimeout: const Duration(seconds: 3),
+    ),
+  );
 
   // Route-scoped Cubits MUST use registerFactory (never registerLazySingleton).
   getIt.registerFactory<PairingCubit>(() => PairingCubit(getIt<PairingRepo>()));
@@ -322,5 +349,8 @@ Future<void> configureDependencies() async {
   );
   getIt.registerFactory<CaptureCubit>(
     () => CaptureCubit(getIt<CaptureRepo>()),
+  );
+  getIt.registerFactory<BackgroundBridgeCubit>(
+    () => BackgroundBridgeCubit(getIt<BackgroundBridgeRepo>()),
   );
 }

@@ -6,6 +6,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'core/di/service_locator.dart';
 import 'core/platform/tray_window_service.dart';
 import 'core/theme/app_theme.dart';
+import 'features/bridge/presentation/cubit/background_bridge_cubit.dart';
 import 'features/browser/presentation/cubit/stream_browser_cubit.dart';
 import 'features/capture/presentation/cubit/capture_cubit.dart';
 import 'features/clipboard/presentation/cubit/clipboard_cubit.dart';
@@ -73,6 +74,9 @@ class LanBeamApp extends StatelessWidget {
         ),
         BlocProvider<CaptureCubit>(
           create: (_) => getIt<CaptureCubit>(),
+        ),
+        BlocProvider<BackgroundBridgeCubit>(
+          create: (_) => getIt<BackgroundBridgeCubit>()..initialize(),
         ),
       ],
       child: MaterialApp(

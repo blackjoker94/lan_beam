@@ -6,6 +6,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/protocol/protocol_constants.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/lanbeam_card.dart';
+import '../../../bridge/presentation/cubit/background_bridge_cubit.dart';
 import '../../../pairing/domain/entity/peer_session_status.dart';
 import '../../../pairing/presentation/cubit/session_pool_cubit.dart';
 import '../../../pairing/presentation/cubit/session_pool_state.dart';
@@ -801,27 +802,83 @@ class _AndroidTrackpadViewState extends State<AndroidTrackpadView> {
                   ),
                   const SizedBox(height: AppSpacing.md),
 
-                  // 1-Tap Movie Hotkeys Strip (>= 48dp)
-                  Row(
-                    children: [
-                      for (final hotkey in InputMovieHotkey.values) ...[
-                        Expanded(
-                          child: _TrackpadKeycapButton(
-                            label: hotkey.label,
-                            height: 48,
-                            fontSize: 11.5,
-                            onTap: controlsEnabled
-                                ? () => context.read<InputCubit>().triggerHotkey(
-                                    targetDeviceId: targetId,
-                                    hotkey: hotkey,
-                                  )
-                                : null,
-                          ),
+                  // Tactile Wake PC Screen button (v2.2)
+                  SizedBox(
+                    height: 52,
+                    child: OutlinedButton.icon(
+                      onPressed:
+                          (controlsEnabled ||
+                                  (active.device.macAddress?.isNotEmpty ??
+                                      false))
+                              ? () => context
+                                  .read<BackgroundBridgeCubit>()
+                                  .wakePcScreenWithVibrate(targetId)
+                              : null,
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: AppColors.signalTint,
+                        foregroundColor: AppColors.pearl,
+                        side: BorderSide(
+                          color:
+                              (controlsEnabled ||
+                                      (active.device.macAddress?.isNotEmpty ??
+                                          false))
+                                  ? AppColors.signalBorder
+                                  : AppColors.border,
                         ),
-                        if (hotkey != InputMovieHotkey.screenOff)
-                          const SizedBox(width: AppSpacing.xs + 2),
-                      ],
-                    ],
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadii.lg),
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.wb_sunny_outlined,
+                        size: 18,
+                        color: AppColors.signal,
+                      ),
+                      label: const Text(
+                        'Wake PC Screen',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+
+                  // 2x2 Movie Hotkeys Grid (>= 48dp, zero ellipsis on 390px)
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      const gap = AppSpacing.sm;
+                      final tileWidth = (constraints.maxWidth - gap) / 2;
+                      final hotkeys = InputMovieHotkey.values
+                          .where((h) => h != InputMovieHotkey.screenWake)
+                          .toList(growable: false);
+                      return Wrap(
+                        spacing: gap,
+                        runSpacing: gap,
+                        children: [
+                          for (final hotkey in hotkeys)
+                            SizedBox(
+                              width: tileWidth,
+                              child: _TrackpadKeycapButton(
+                                label: hotkey.label,
+                                height: 48,
+                                fontSize: 12.5,
+                                onTap: controlsEnabled
+                                    ? () => context
+                                          .read<InputCubit>()
+                                          .triggerHotkey(
+                                            targetDeviceId: targetId,
+                                            hotkey: hotkey,
+                                          )
+                                    : null,
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: AppSpacing.md),
 

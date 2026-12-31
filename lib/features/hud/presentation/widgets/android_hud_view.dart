@@ -5,6 +5,7 @@ import '../../../../core/platform/audio_endpoint_classifier.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/lanbeam_card.dart';
 import '../../../../core/widgets/status_pill.dart';
+import '../../../bridge/presentation/widgets/android_bridge_card.dart';
 import '../../../browser/presentation/widgets/android_stream_browser_card.dart';
 import '../../../capture/presentation/widgets/android_capture_card.dart';
 import '../../../continuity/presentation/widgets/android_continuity_card.dart';
@@ -441,6 +442,8 @@ class _AndroidHudViewState extends State<AndroidHudView> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: AppSpacing.md),
+                  const AndroidBridgeCard(),
                   const SizedBox(height: AppSpacing.md),
                   const AndroidContinuityCard(),
                   const SizedBox(height: AppSpacing.md),

@@ -8,6 +8,9 @@ import 'package:lan_beam/core/platform/tray_window_service.dart';
 import 'package:lan_beam/core/theme/app_theme.dart';
 import 'package:lan_beam/features/clipboard/presentation/cubit/clipboard_cubit.dart';
 import 'package:lan_beam/features/clipboard/presentation/cubit/clipboard_state.dart';
+import 'package:lan_beam/features/bridge/domain/entity/background_bridge_models.dart';
+import 'package:lan_beam/features/bridge/presentation/cubit/background_bridge_cubit.dart';
+import 'package:lan_beam/features/bridge/presentation/cubit/background_bridge_state.dart';
 import 'package:lan_beam/features/continuity/presentation/cubit/continuity_cubit.dart';
 import 'package:lan_beam/features/continuity/presentation/cubit/continuity_state.dart';
 import 'package:lan_beam/features/hud/presentation/cubit/hud_cubit.dart';
@@ -44,6 +47,8 @@ class MockHudCubit extends Mock implements HudCubit {}
 
 class MockContinuityCubit extends Mock implements ContinuityCubit {}
 
+class MockBackgroundBridgeCubit extends Mock implements BackgroundBridgeCubit {}
+
 void main() {
   late MockPairingRepo repo;
   late MockClipboardCubit clipboardCubit;
@@ -52,6 +57,7 @@ void main() {
   late MockInputCubit inputCubit;
   late MockHudCubit hudCubit;
   late MockContinuityCubit continuityCubit;
+  late MockBackgroundBridgeCubit bridgeCubit;
   late StreamController<List<DiscoveredPeer>> peersCtrl;
   late StreamController<PairingSession?> sessionCtrl;
   late StreamController<List<PeerSessionState>> poolCtrl;
@@ -144,6 +150,15 @@ void main() {
     when(() => continuityCubit.state).thenReturn(const ContinuityLoaded());
     when(() => continuityCubit.stream).thenAnswer((_) => const Stream.empty());
     when(() => continuityCubit.close()).thenAnswer((_) async {});
+    bridgeCubit = MockBackgroundBridgeCubit();
+    when(() => bridgeCubit.state).thenReturn(
+      const BackgroundBridgeLoaded(
+        settings: BackgroundBridgeSettings(),
+        status: BackgroundBridgeStatus(),
+      ),
+    );
+    when(() => bridgeCubit.stream).thenAnswer((_) => const Stream.empty());
+    when(() => bridgeCubit.close()).thenAnswer((_) async {});
     peersCtrl = StreamController<List<DiscoveredPeer>>.broadcast();
     sessionCtrl = StreamController<PairingSession?>.broadcast();
     poolCtrl = StreamController<List<PeerSessionState>>.broadcast();
@@ -190,6 +205,7 @@ void main() {
           BlocProvider<InputCubit>.value(value: inputCubit),
           BlocProvider<HudCubit>.value(value: hudCubit),
           BlocProvider<ContinuityCubit>.value(value: continuityCubit),
+      BlocProvider<BackgroundBridgeCubit>.value(value: bridgeCubit),
         ],
         child: MaterialApp(
           theme: AppTheme.darkTheme,
@@ -244,6 +260,7 @@ void main() {
           BlocProvider<InputCubit>.value(value: inputCubit),
           BlocProvider<HudCubit>.value(value: hudCubit),
           BlocProvider<ContinuityCubit>.value(value: continuityCubit),
+      BlocProvider<BackgroundBridgeCubit>.value(value: bridgeCubit),
         ],
         child: MaterialApp(
           theme: AppTheme.darkTheme,
@@ -277,6 +294,7 @@ void main() {
           BlocProvider<InputCubit>.value(value: inputCubit),
           BlocProvider<HudCubit>.value(value: hudCubit),
           BlocProvider<ContinuityCubit>.value(value: continuityCubit),
+      BlocProvider<BackgroundBridgeCubit>.value(value: bridgeCubit),
         ],
         child: MaterialApp(
           theme: AppTheme.darkTheme,

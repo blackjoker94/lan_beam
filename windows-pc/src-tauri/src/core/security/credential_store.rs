@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::cert_service::DeviceIdentityMaterial;
 use crate::core::error::{AppError, AppResult};
 use crate::domain::entities::{
-    CaptureSettings, ContinuitySettings, MeshSyncRule, PinnedMediaRoot, StoredTrustedDevice,
+    CaptureSettings, ContinuitySettings, CustomMacro, MeshSyncRule, PinnedMediaRoot,
+    StoredTrustedDevice,
 };
 
 /// Persisted encrypted vault holding the local TLS identity, paired device
@@ -30,6 +31,8 @@ pub struct VaultData {
     pub pinned_media_roots: Vec<PinnedMediaRoot>,
     #[serde(default)]
     pub capture_settings: Option<CaptureSettings>,
+    #[serde(default)]
+    pub custom_macros: Option<Vec<CustomMacro>>,
 }
 
 /// Abstract credential store enabling deterministic in-memory unit/integration tests.
@@ -269,6 +272,7 @@ mod tests {
             mesh_sync_rules: Vec::new(),
             pinned_media_roots: Vec::new(),
             capture_settings: None,
+            custom_macros: None,
         };
         vault.trusted_devices.insert(
             "phone-1".to_string(),

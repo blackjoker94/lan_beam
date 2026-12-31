@@ -55,9 +55,13 @@ final class InputRepoImpl implements InputRepo {
   final Uuid _uuid;
 
   final Map<String, InputChannelStatus> _statuses = {};
+  final Map<String, List<CustomMacroTile>> _macrosByPeer = {};
+  final Map<String, Completer<ApiResult<String>>> _pendingMacroAcks = {};
   final Map<String, _ClientUdpTarget> _clientTargets = {};
   final StreamController<Map<String, InputChannelStatus>> _statusController =
       StreamController<Map<String, InputChannelStatus>>.broadcast();
+  final StreamController<Map<String, List<CustomMacroTile>>> _macrosController =
+      StreamController<Map<String, List<CustomMacroTile>>>.broadcast();
 
   StreamSubscription<IncomingPeerEnvelope>? _incomingSub;
   StreamSubscription<IncomingUdpInputEvent>? _udpSub;
@@ -83,6 +87,14 @@ final class InputRepoImpl implements InputRepo {
   @override
   Map<String, InputChannelStatus> get currentStatuses =>
       Map<String, InputChannelStatus>.unmodifiable(_statuses);
+
+  @override
+  Stream<Map<String, List<CustomMacroTile>>> get macrosStream =>
+      _macrosController.stream;
+
+  @override
+  Map<String, List<CustomMacroTile>> get currentMacros =>
+      Map<String, List<CustomMacroTile>>.unmodifiable(_macrosByPeer);
 
   @override
   Future<ApiResult<void>> initialize() async {
@@ -174,7 +186,63 @@ final class InputRepoImpl implements InputRepo {
         NetworkFailure('Selected PC is not currently connected.'),
       );
     }
+    unawaited(requestMacros(trimmed));
     return const ApiSuccess(null);
+  }
+
+  @override
+  Future<ApiResult<void>> requestMacros(String targetDeviceId) async {
+    final trimmed = targetDeviceId.trim();
+    if (trimmed.isEmpty) {
+      return const ApiFailure(ValidationFailure('Select a PC first.'));
+    }
+    final sent = _transport.sendToPeer(
+      trimmed,
+      WireEnvelope(
+        id: _uuid.v4(),
+        type: ProtocolConstants.eventInputMacrosReq,
+        ts: _now().millisecondsSinceEpoch,
+      ),
+    );
+    if (!sent) {
+      return const ApiFailure(NetworkFailure('Selected PC is offline.'));
+    }
+    return const ApiSuccess(null);
+  }
+
+  @override
+  Future<ApiResult<String>> triggerMacro({
+    required String targetDeviceId,
+    required String macroId,
+  }) async {
+    final trimmed = targetDeviceId.trim();
+    final mid = macroId.trim();
+    if (trimmed.isEmpty || mid.isEmpty) {
+      return const ApiFailure(ValidationFailure('Invalid macro selection.'));
+    }
+    final key = '$trimmed:$mid';
+    final completer = Completer<ApiResult<String>>();
+    _pendingMacroAcks[key] = completer;
+
+    final sent = _transport.sendToPeer(
+      trimmed,
+      WireEnvelope(
+        id: _uuid.v4(),
+        type: ProtocolConstants.eventInputMacroTrigger,
+        ts: _now().millisecondsSinceEpoch,
+        payload: {'macroId': mid},
+      ),
+    );
+    if (!sent) {
+      _pendingMacroAcks.remove(key);
+      return const ApiFailure(NetworkFailure('Selected PC is offline.'));
+    }
+    try {
+      return await completer.future.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      _pendingMacroAcks.remove(key);
+      return const ApiFailure(NetworkFailure('Timed out triggering macro.'));
+    }
   }
 
   @override
@@ -527,6 +595,38 @@ final class InputRepoImpl implements InputRepo {
             _recordLocalEvent('Hotkey: ${hotkey.wireValue}');
           }
         }
+      case ProtocolConstants.eventInputMacros:
+        final rawList = payload['macros'];
+        if (rawList is List) {
+          final tiles = rawList
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (e) => CustomMacroTile.fromJson(Map<String, Object?>.from(e)),
+              )
+              .where((t) => t.id.isNotEmpty)
+              .toList(growable: false);
+          _macrosByPeer[incoming.peerDeviceId] = List<CustomMacroTile>.unmodifiable(tiles);
+          if (!_disposed && !_macrosController.isClosed) {
+            _macrosController.add(currentMacros);
+          }
+        }
+      case ProtocolConstants.eventInputMacroAck:
+        final mid = payload['macroId'];
+        if (mid is String && mid.isNotEmpty) {
+          final key = '${incoming.peerDeviceId}:$mid';
+          final completer = _pendingMacroAcks.remove(key);
+          if (completer != null && !completer.isCompleted) {
+            final ok = payload['ok'] == true;
+            final msg = payload['message'] as String?;
+            if (ok) {
+              completer.complete(ApiSuccess(msg ?? 'Macro executed.'));
+            } else {
+              completer.complete(
+                ApiFailure(ValidationFailure(msg ?? 'Macro failed on PC.')),
+              );
+            }
+          }
+        }
       case ProtocolConstants.eventSessionAck:
         final hadTarget = _clientTargets.remove(incoming.peerDeviceId) != null;
         if (isServerMode) {
@@ -545,6 +645,11 @@ final class InputRepoImpl implements InputRepo {
         _udpChannel.revokePeerSession(incoming.peerDeviceId);
         _clientTargets.remove(incoming.peerDeviceId);
         _statuses.remove(incoming.peerDeviceId);
+        if (_macrosByPeer.remove(incoming.peerDeviceId) != null &&
+            !_disposed &&
+            !_macrosController.isClosed) {
+          _macrosController.add(currentMacros);
+        }
         _emitStatuses();
       default:
         break;
@@ -665,9 +770,19 @@ final class InputRepoImpl implements InputRepo {
     _udpSub = null;
     _clientTargets.clear();
     _statuses.clear();
+    _macrosByPeer.clear();
+    for (final c in _pendingMacroAcks.values) {
+      if (!c.isCompleted) {
+        c.complete(const ApiFailure(NetworkFailure('Input service stopped.')));
+      }
+    }
+    _pendingMacroAcks.clear();
     await _udpChannel.dispose();
     if (!_statusController.isClosed) {
       await _statusController.close();
+    }
+    if (!_macrosController.isClosed) {
+      await _macrosController.close();
     }
   }
 }

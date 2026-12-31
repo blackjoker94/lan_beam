@@ -14,6 +14,7 @@ class InputCubit extends Cubit<InputState> {
   final InputRepo _repo;
 
   StreamSubscription<Map<String, InputChannelStatus>>? _statusSub;
+  StreamSubscription<Map<String, List<CustomMacroTile>>>? _macrosSub;
 
   InputCubit(this._repo) : super(const InputInitial());
 
@@ -28,7 +29,12 @@ class InputCubit extends Cubit<InputState> {
       case ApiFailure(:final failure):
         emit(InputError(mapFailureToMessage(failure)));
       case ApiSuccess():
-        emit(InputLoaded(statusesByDevice: _repo.currentStatuses));
+        emit(
+          InputLoaded(
+            statusesByDevice: _repo.currentStatuses,
+            macrosByPeer: _repo.currentMacros,
+          ),
+        );
     }
   }
 
@@ -39,6 +45,57 @@ class InputCubit extends Cubit<InputState> {
       if (isClosed || current is! InputLoaded) return;
       emit(current.copyWith(statusesByDevice: statuses));
     });
+    _macrosSub?.cancel();
+    _macrosSub = _repo.macrosStream.listen((macros) {
+      final current = state;
+      if (isClosed || current is! InputLoaded) return;
+      emit(current.copyWith(macrosByPeer: macros));
+    });
+  }
+
+  Future<void> requestMacros(String targetDeviceId) async {
+    if (targetDeviceId.trim().isEmpty) return;
+    await _repo.requestMacros(targetDeviceId);
+  }
+
+  Future<void> triggerMacro({
+    required String targetDeviceId,
+    required String macroId,
+  }) async {
+    final current = state;
+    if (current is! InputLoaded) return;
+    if (targetDeviceId.trim().isEmpty || macroId.trim().isEmpty) return;
+
+    emit(
+      current.copyWith(
+        triggeringMacroId: () => macroId,
+        actionError: () => null,
+        actionSuccessMessage: () => null,
+      ),
+    );
+    final result = await _repo.triggerMacro(
+      targetDeviceId: targetDeviceId,
+      macroId: macroId,
+    );
+    if (isClosed) return;
+    final latest = state;
+    if (latest is! InputLoaded) return;
+    switch (result) {
+      case ApiSuccess(:final data):
+        emit(
+          latest.copyWith(
+            triggeringMacroId: () => null,
+            actionSuccessMessage: () => data,
+          ),
+        );
+      case ApiFailure(:final failure):
+        emit(
+          latest.copyWith(
+            triggeringMacroId: () => null,
+            actionError: () => mapFailureToMessage(failure),
+          ),
+        );
+    }
   }
 
   Future<void> prepareFastPath(String targetDeviceId) async {
@@ -323,6 +380,7 @@ class InputCubit extends Cubit<InputState> {
   @override
   Future<void> close() async {
     await _statusSub?.cancel();
+    await _macrosSub?.cancel();
     return super.close();
   }
 }

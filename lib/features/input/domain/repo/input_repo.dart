@@ -6,6 +6,8 @@ import '../entity/trackpad_input_models.dart';
 abstract interface class InputRepo {
   Stream<Map<String, InputChannelStatus>> get statusesStream;
   Map<String, InputChannelStatus> get currentStatuses;
+  Stream<Map<String, List<CustomMacroTile>>> get macrosStream;
+  Map<String, List<CustomMacroTile>> get currentMacros;
 
   Future<ApiResult<void>> initialize();
   Future<ApiResult<void>> prepareFastPath(String targetDeviceId);
@@ -35,6 +37,11 @@ abstract interface class InputRepo {
   Future<ApiResult<void>> sendMovieHotkey({
     required String targetDeviceId,
     required InputMovieHotkey hotkey,
+  });
+  Future<ApiResult<void>> requestMacros(String targetDeviceId);
+  Future<ApiResult<String>> triggerMacro({
+    required String targetDeviceId,
+    required String macroId,
   });
   Future<void> dispose();
 }

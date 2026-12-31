@@ -17,6 +17,8 @@ final class InputLoading extends InputState {
 
 final class InputLoaded extends InputState {
   final Map<String, InputChannelStatus> statusesByDevice;
+  final Map<String, List<CustomMacroTile>> macrosByPeer;
+  final String? triggeringMacroId;
   final double sensitivity;
   final bool isDragLocked;
   final String? dragLockedDeviceId;
@@ -25,6 +27,8 @@ final class InputLoaded extends InputState {
 
   const InputLoaded({
     this.statusesByDevice = const {},
+    this.macrosByPeer = const {},
+    this.triggeringMacroId,
     this.sensitivity = 1.6,
     this.isDragLocked = false,
     this.dragLockedDeviceId,
@@ -34,13 +38,22 @@ final class InputLoaded extends InputState {
 
   static const MapEquality<String, InputChannelStatus> _statusEq =
       MapEquality<String, InputChannelStatus>();
+  static const MapEquality<String, List<CustomMacroTile>> _macrosEq =
+      MapEquality<String, List<CustomMacroTile>>(
+        values: ListEquality<CustomMacroTile>(),
+      );
 
   InputChannelStatus statusFor(String? deviceId) => deviceId == null
       ? const InputChannelStatus()
       : (statusesByDevice[deviceId] ?? const InputChannelStatus());
 
+  List<CustomMacroTile> macrosFor(String? deviceId) =>
+      deviceId == null ? const [] : (macrosByPeer[deviceId] ?? const []);
+
   InputLoaded copyWith({
     Map<String, InputChannelStatus>? statusesByDevice,
+    Map<String, List<CustomMacroTile>>? macrosByPeer,
+    String? Function()? triggeringMacroId,
     double? sensitivity,
     bool? isDragLocked,
     String? Function()? dragLockedDeviceId,
@@ -48,6 +61,10 @@ final class InputLoaded extends InputState {
     String? Function()? actionSuccessMessage,
   }) => InputLoaded(
     statusesByDevice: statusesByDevice ?? this.statusesByDevice,
+    macrosByPeer: macrosByPeer ?? this.macrosByPeer,
+    triggeringMacroId: triggeringMacroId != null
+        ? triggeringMacroId()
+        : this.triggeringMacroId,
     sensitivity: sensitivity ?? this.sensitivity,
     isDragLocked: isDragLocked ?? this.isDragLocked,
     dragLockedDeviceId: dragLockedDeviceId != null
@@ -64,6 +81,8 @@ final class InputLoaded extends InputState {
       identical(this, other) ||
       other is InputLoaded &&
           _statusEq.equals(other.statusesByDevice, statusesByDevice) &&
+          _macrosEq.equals(other.macrosByPeer, macrosByPeer) &&
+          other.triggeringMacroId == triggeringMacroId &&
           other.sensitivity == sensitivity &&
           other.isDragLocked == isDragLocked &&
           other.dragLockedDeviceId == dragLockedDeviceId &&
@@ -73,6 +92,8 @@ final class InputLoaded extends InputState {
   @override
   int get hashCode => Object.hash(
     _statusEq.hash(statusesByDevice),
+    _macrosEq.hash(macrosByPeer),
+    triggeringMacroId,
     sensitivity,
     isDragLocked,
     dragLockedDeviceId,

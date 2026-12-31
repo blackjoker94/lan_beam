@@ -61,7 +61,9 @@ class _AndroidTrackpadViewState extends State<AndroidTrackpadView> {
     if (!isOnline) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<InputCubit>().prepareFastPath(targetId);
+      final inputCubit = context.read<InputCubit>();
+      inputCubit.prepareFastPath(targetId);
+      inputCubit.requestMacros(targetId);
     });
   }
 
@@ -821,6 +823,22 @@ class _AndroidTrackpadViewState extends State<AndroidTrackpadView> {
                       ],
                     ],
                   ),
+                  const SizedBox(height: AppSpacing.md),
+
+                  // Custom Macro Deck (PC-owned, synced read-only)
+                  _CustomMacroDeckCard(
+                    macros: loaded.macrosFor(targetId),
+                    triggeringMacroId: loaded.triggeringMacroId,
+                    enabled: controlsEnabled,
+                    onRefresh: () =>
+                        context.read<InputCubit>().requestMacros(targetId),
+                    onTrigger: (macroId) => context
+                        .read<InputCubit>()
+                        .triggerMacro(
+                          targetDeviceId: targetId,
+                          macroId: macroId,
+                        ),
+                  ),
                 ],
               ),
             );
@@ -1026,6 +1044,215 @@ class _SpecialKeyChip extends StatelessWidget {
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomMacroDeckCard extends StatelessWidget {
+  final List<CustomMacroTile> macros;
+  final String? triggeringMacroId;
+  final bool enabled;
+  final VoidCallback onRefresh;
+  final ValueChanged<String> onTrigger;
+
+  const _CustomMacroDeckCard({
+    required this.macros,
+    required this.triggeringMacroId,
+    required this.enabled,
+    required this.onRefresh,
+    required this.onTrigger,
+  });
+
+  IconData _iconFor(String name) => switch (name) {
+    'lock' => Icons.lock_outline_rounded,
+    'crop' => Icons.crop_rounded,
+    'monitor' => Icons.monitor_rounded,
+    'desktop' => Icons.desktop_windows_outlined,
+    'power' => Icons.power_settings_new_rounded,
+    'terminal' => Icons.terminal_rounded,
+    'mic' || 'mic_off' => Icons.mic_off_outlined,
+    'camera' || 'screenshot' => Icons.screenshot_monitor_outlined,
+    'globe' || 'web' => Icons.public_rounded,
+    'app' || 'rocket' => Icons.rocket_launch_outlined,
+    'play' => Icons.play_arrow_rounded,
+    'mute' => Icons.volume_off_outlined,
+    'folder' => Icons.folder_outlined,
+    'code' => Icons.code_rounded,
+    _ => Icons.bolt_rounded,
+  };
+
+  Color _accentFor(String accent) => switch (accent) {
+    'signal' || 'green' || 'emerald' => AppColors.signal,
+    'cyan' || 'beacon' => AppColors.beaconCyan,
+    'danger' || 'red' => AppColors.danger,
+    'amber' => const Color(0xFFF59E0B),
+    _ => AppColors.pearl,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return LanBeamCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      showShadow: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'CUSTOM MACRO DECK',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.2,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: 48,
+                child: TextButton.icon(
+                  onPressed: enabled ? onRefresh : null,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.signal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.sm,
+                    ),
+                  ),
+                  icon: const Icon(Icons.sync_rounded, size: 15),
+                  label: const Text(
+                    'Sync',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (macros.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: AppSpacing.md),
+              child: Text(
+                'No macros synced yet. Configure custom tiles in LanBeam on your PC.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+              ),
+            )
+          else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const gap = AppSpacing.sm;
+                final tileWidth = (constraints.maxWidth - gap) / 2;
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    for (final tile in macros)
+                      SizedBox(
+                        width: tileWidth,
+                        child: _MacroDeckTileButton(
+                          tile: tile,
+                          icon: _iconFor(tile.icon),
+                          accent: _accentFor(tile.accent),
+                          isLoading: triggeringMacroId == tile.id,
+                          onTap: enabled && triggeringMacroId == null
+                              ? () => onTrigger(tile.id)
+                              : null,
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MacroDeckTileButton extends StatelessWidget {
+  final CustomMacroTile tile;
+  final IconData icon;
+  final Color accent;
+  final bool isLoading;
+  final VoidCallback? onTap;
+
+  const _MacroDeckTileButton({
+    required this.tile,
+    required this.icon,
+    required this.accent,
+    required this.isLoading,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.recessed,
+      borderRadius: BorderRadius.circular(AppRadii.lg),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadii.lg),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 64),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.sm + 2,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadii.lg),
+            border: Border.all(
+              color: isLoading ? AppColors.signalBorder : AppColors.border,
+            ),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 28,
+                height: 28,
+                child: isLoading
+                    ? const Padding(
+                        padding: EdgeInsets.all(5),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.signal,
+                        ),
+                      )
+                    : Icon(icon, size: 19, color: accent),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      tile.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      tile.actionSummary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.mono(
+                        fontSize: 10.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),

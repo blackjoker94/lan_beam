@@ -177,6 +177,10 @@ void main() {
     when(() => remoteCubit.close()).thenAnswer((_) async {});
 
     when(() => inputRepo.statusesStream).thenAnswer((_) => statusCtrl.stream);
+    when(() => inputRepo.macrosStream).thenAnswer((_) => const Stream.empty());
+    when(() => inputRepo.currentMacros).thenReturn(const {});
+    when(() => inputRepo.requestMacros(any()))
+        .thenAnswer((_) async => const ApiSuccess(null));
     when(() => inputRepo.currentStatuses).thenReturn(const {
       'pc-1': InputChannelStatus(
         transportMode: InputTransportMode.udpFastPath,

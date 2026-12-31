@@ -96,3 +96,42 @@ final class InputChannelStatus {
   int get hashCode =>
       Object.hash(transportMode, udpPort, eventsHandledCount, lastEventSummary);
 }
+
+/// Safe LAN projection of a PC-owned Custom Macro Deck tile (no local file paths).
+final class CustomMacroTile {
+  final String id;
+  final String label;
+  final String icon;
+  final String accent;
+  final String actionSummary;
+
+  const CustomMacroTile({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.accent,
+    required this.actionSummary,
+  });
+
+  factory CustomMacroTile.fromJson(Map<String, Object?> json) =>
+      CustomMacroTile(
+        id: (json['id'] as String?) ?? '',
+        label: (json['label'] as String?) ?? 'Macro',
+        icon: (json['icon'] as String?) ?? 'bolt',
+        accent: (json['accent'] as String?) ?? 'neutral',
+        actionSummary: (json['actionSummary'] as String?) ?? 'Action',
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CustomMacroTile &&
+          other.id == id &&
+          other.label == label &&
+          other.icon == icon &&
+          other.accent == accent &&
+          other.actionSummary == actionSummary;
+
+  @override
+  int get hashCode => Object.hash(id, label, icon, accent, actionSummary);
+}

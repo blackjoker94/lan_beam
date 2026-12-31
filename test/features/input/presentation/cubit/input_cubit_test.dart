@@ -27,6 +27,8 @@ void main() {
     statusCtrl = StreamController<Map<String, InputChannelStatus>>.broadcast();
     when(() => repo.statusesStream).thenAnswer((_) => statusCtrl.stream);
     when(() => repo.currentStatuses).thenReturn(const {});
+    when(() => repo.macrosStream).thenAnswer((_) => const Stream.empty());
+    when(() => repo.currentMacros).thenReturn(const {});
     when(() => repo.initialize())
         .thenAnswer((_) async => const ApiSuccess(null));
   });

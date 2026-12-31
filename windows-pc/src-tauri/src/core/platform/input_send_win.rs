@@ -1,6 +1,73 @@
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::core::error::{AppError, AppResult};
 use crate::core::platform::media_control_win::{DetectedPlayerWindow, MediaPlayerKind};
+
+/// Validates a virtual key code against the safe Custom Macro Deck allowlist.
+pub fn validate_macro_key_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x41..=0x5A // A-Z
+            | 0x30..=0x39 // 0-9
+            | 0x70..=0x7B // F1-F12
+            | 0x0D // VK_RETURN
+            | 0x08 // VK_BACK
+            | 0x09 // VK_TAB
+            | 0x1B // VK_ESCAPE
+            | 0x20 // VK_SPACE
+            | 0x21 // VK_PRIOR (PageUp)
+            | 0x22 // VK_NEXT (PageDown)
+            | 0x23 // VK_END
+            | 0x24 // VK_HOME
+            | 0x25..=0x28 // Arrow keys
+            | 0x2C // VK_SNAPSHOT (PrintScreen)
+            | 0x2E // VK_DELETE
+            | 0xAD // VK_VOLUME_MUTE
+            | 0xB3 // VK_MEDIA_PLAY_PAUSE
+    )
+}
+
+/// Validates a user-chosen local executable or shortcut path for Custom Macro app launch.
+/// Rejects control chars, relative paths, missing files, and extensions other than `.exe`/`.lnk`.
+pub fn validate_macro_exe_path(raw: &str) -> AppResult<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation(
+            "Application path cannot be empty.".into(),
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| (c as u32) <= 0x1F || (c as u32) == 0x7F)
+    {
+        return Err(AppError::Validation(
+            "Application path contains invalid control characters.".into(),
+        ));
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(AppError::Validation(
+            "Application path must be an absolute path.".into(),
+        ));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "exe" && ext != "lnk" {
+        return Err(AppError::Validation(
+            "Only .exe or .lnk files are allowed for app launch macros.".into(),
+        ));
+    }
+    if !path.is_file() {
+        return Err(AppError::Validation(
+            "Selected application file does not exist.".into(),
+        ));
+    }
+    Ok(path)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerButton {
@@ -295,7 +362,8 @@ pub mod input_router {
     }
 }
 
-/// Platform abstraction for low-latency PC mouse, scroll, keyboard, and movie hotkeys.
+/// Platform abstraction for low-latency PC mouse, scroll, keyboard, movie hotkeys,
+/// and Custom Macro Deck execution.
 pub trait InputControlService: Send + Sync {
     fn move_pointer_relative(&self, dx: i32, dy: i32);
     fn pointer_click(&self, button: PointerButton, action: PointerClickAction);
@@ -303,6 +371,14 @@ pub trait InputControlService: Send + Sync {
     fn type_text(&self, text: &str);
     fn press_special_key(&self, key: SpecialKey);
     fn trigger_movie_hotkey(&self, hotkey: MovieHotkey);
+    fn send_key_chord(&self, virtual_key: u16, modifier_vks: &[u16]) {
+        let _ = (virtual_key, modifier_vks);
+    }
+    fn lock_workstation(&self) {}
+    fn launch_whitelisted_app(&self, exe_path: &Path, args: &[String]) -> AppResult<()> {
+        let _ = (exe_path, args);
+        Ok(())
+    }
 }
 
 /// Production Windows adapter using `SendInput` and `PostMessageW`.
@@ -360,6 +436,44 @@ impl InputControlService for WindowsInputControlService {
         #[cfg(not(windows))]
         let _ = hotkey;
     }
+
+    fn send_key_chord(&self, virtual_key: u16, modifier_vks: &[u16]) {
+        #[cfg(windows)]
+        crate::core::platform::media_control_win::win32_impl::send_windows_key_chord(
+            virtual_key,
+            modifier_vks,
+        );
+        #[cfg(not(windows))]
+        let _ = (virtual_key, modifier_vks);
+    }
+
+    fn lock_workstation(&self) {
+        #[cfg(windows)]
+        win32_input::lock_workstation();
+    }
+
+    fn launch_whitelisted_app(&self, exe_path: &Path, args: &[String]) -> AppResult<()> {
+        let ext = exe_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "lnk" {
+            tauri_plugin_opener::open_path(exe_path.to_string_lossy().to_string(), None::<&str>)
+                .map_err(|e| AppError::Platform(format!("Failed to launch shortcut: {e}")))
+        } else if ext == "exe" {
+            // Spawn directly without a shell to prevent command injection.
+            std::process::Command::new(exe_path)
+                .args(args)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| AppError::Platform(format!("Failed to launch app: {e}")))
+        } else {
+            Err(AppError::Validation(
+                "Only .exe and .lnk files are allowed.".into(),
+            ))
+        }
+    }
 }
 
 /// Recorded actions for deterministic tests.
@@ -380,6 +494,12 @@ pub enum RecordedInputAction {
     TypeText(String),
     SpecialKey(SpecialKey),
     MovieHotkey(MovieHotkey),
+    KeyChord {
+        virtual_key: u16,
+        modifiers: Vec<u16>,
+    },
+    LockWorkstation,
+    LaunchApp(PathBuf),
 }
 
 #[derive(Clone, Default)]
@@ -442,6 +562,30 @@ impl InputControlService for InMemoryInputControlService {
             .unwrap_or_else(|e| e.into_inner())
             .push(RecordedInputAction::MovieHotkey(hotkey));
     }
+
+    fn send_key_chord(&self, virtual_key: u16, modifier_vks: &[u16]) {
+        self.actions.lock().unwrap_or_else(|e| e.into_inner()).push(
+            RecordedInputAction::KeyChord {
+                virtual_key,
+                modifiers: modifier_vks.to_vec(),
+            },
+        );
+    }
+
+    fn lock_workstation(&self) {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(RecordedInputAction::LockWorkstation);
+    }
+
+    fn launch_whitelisted_app(&self, exe_path: &Path, _args: &[String]) -> AppResult<()> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(RecordedInputAction::LaunchApp(exe_path.to_path_buf()));
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -462,6 +606,17 @@ mod win32_input {
     use crate::core::protocol::constants::MAX_INPUT_TEXT_LENGTH;
 
     const WHEEL_DELTA: i32 = 120;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn LockWorkStation() -> i32;
+    }
+
+    pub fn lock_workstation() {
+        unsafe {
+            let _ = LockWorkStation();
+        }
+    }
 
     pub fn move_pointer_relative(dx: i32, dy: i32) {
         let cx = input_router::clamp_delta(dx);

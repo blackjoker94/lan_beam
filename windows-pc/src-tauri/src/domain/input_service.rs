@@ -10,22 +10,40 @@ use crate::core::error::{AppError, AppResult};
 use crate::core::network::https_wss_server::{Clock, HttpsWssServer};
 use crate::core::network::udp_input_listener::{IncomingUdpInputEvent, UdpInputListener};
 use crate::core::platform::input_send_win::{
-    input_router, InputControlService, MovieHotkey, PointerButton, PointerClickAction, SpecialKey,
+    input_router, validate_macro_exe_path, validate_macro_key_vk, InputControlService, MovieHotkey,
+    PointerButton, PointerClickAction, SpecialKey,
 };
 use crate::core::protocol::constants::{
-    EVENT_INPUT_HOTKEY, EVENT_INPUT_KEY_SPECIAL, EVENT_INPUT_KEY_TEXT, EVENT_INPUT_POINTER_CLICK,
-    EVENT_INPUT_POINTER_MOVE, EVENT_INPUT_SCROLL, EVENT_INPUT_UDP_READY, EVENT_INPUT_UDP_REQ,
-    MAX_INPUT_TEXT_LENGTH,
+    EVENT_INPUT_HOTKEY, EVENT_INPUT_KEY_SPECIAL, EVENT_INPUT_KEY_TEXT, EVENT_INPUT_MACROS,
+    EVENT_INPUT_MACROS_REQ, EVENT_INPUT_MACRO_ACK, EVENT_INPUT_MACRO_TRIGGER,
+    EVENT_INPUT_POINTER_CLICK, EVENT_INPUT_POINTER_MOVE, EVENT_INPUT_SCROLL, EVENT_INPUT_UDP_READY,
+    EVENT_INPUT_UDP_REQ, MAX_CUSTOM_MACROS, MAX_INPUT_TEXT_LENGTH, MAX_MACRO_LABEL_LEN,
 };
 use crate::core::protocol::udp_input::UdpInputKind;
 use crate::core::protocol::wire_envelope::WireEnvelope;
 use crate::core::security::hmac_verifier::generate_nonce;
-use crate::domain::entities::{InputMovieHotkey, InputSnapshot, InputTransportMode};
+use crate::core::security::url_validator::is_valid_http_url;
+use crate::domain::entities::{
+    default_starter_macros, CustomMacro, InputMovieHotkey, InputSnapshot, InputTransportMode,
+    MacroAction, SystemMacroKind,
+};
 
 /// Narrow context trait decoupling `InputService` from `HubService`.
 pub trait InputPeerContext: Send + Sync {
     fn online_peer_ids(&self) -> Vec<String>;
     fn lookup_peer_auth_token(&self, device_id: &str) -> Option<String>;
+    fn load_custom_macros(&self) -> Option<Vec<CustomMacro>> {
+        None
+    }
+    fn save_custom_macros(&self, _macros: Vec<CustomMacro>) -> AppResult<()> {
+        Ok(())
+    }
+    fn open_macro_url(&self, _url: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn pick_macro_app_path(&self) -> AppResult<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// Domain service orchestrating Phase 5 low-latency authenticated UDP trackpad
@@ -49,7 +67,13 @@ impl InputService {
         server: Arc<RwLock<Option<Arc<HttpsWssServer>>>>,
         peer_ctx: Arc<dyn InputPeerContext>,
     ) -> Self {
-        let initial = InputSnapshot::default();
+        let initial_macros = peer_ctx
+            .load_custom_macros()
+            .unwrap_or_else(default_starter_macros);
+        let initial = InputSnapshot {
+            macros: initial_macros,
+            ..InputSnapshot::default()
+        };
         let (snapshot_tx, snapshot_rx) = watch::channel(initial.clone());
         Self {
             input,
@@ -61,6 +85,171 @@ impl InputService {
             snapshot_tx,
             snapshot_rx,
         }
+    }
+
+    /// Reloads persisted Custom Macro Deck definitions from the DPAPI vault.
+    pub fn sync_macros_from_context(&self) {
+        let loaded = self
+            .peer_ctx
+            .load_custom_macros()
+            .unwrap_or_else(default_starter_macros);
+        let snap = {
+            let Ok(mut guard) = self.state.lock() else {
+                return;
+            };
+            guard.macros = loaded;
+            guard.clone()
+        };
+        let _ = self.snapshot_tx.send(snap);
+    }
+
+    pub async fn pick_macro_app_path(&self) -> AppResult<Option<String>> {
+        let ctx = Arc::clone(&self.peer_ctx);
+        tokio::task::spawn_blocking(move || ctx.pick_macro_app_path())
+            .await
+            .map_err(|e| AppError::Platform(format!("App picker task failed: {e}")))?
+    }
+
+    pub async fn upsert_macro(&self, mut macro_def: CustomMacro) -> AppResult<InputSnapshot> {
+        let label = macro_def.label.trim().to_string();
+        if label.is_empty() || label.chars().count() > MAX_MACRO_LABEL_LEN {
+            return Err(AppError::Validation(format!(
+                "Macro label must be 1 to {MAX_MACRO_LABEL_LEN} characters."
+            )));
+        }
+        macro_def.label = label;
+        if macro_def.id.trim().is_empty() {
+            macro_def.id = format!("macro-{}", Uuid::new_v4());
+        }
+        macro_def.icon = if macro_def.icon.trim().is_empty() {
+            "bolt".to_string()
+        } else {
+            macro_def.icon.trim().to_string()
+        };
+        macro_def.accent = if macro_def.accent.trim().is_empty() {
+            "neutral".to_string()
+        } else {
+            macro_def.accent.trim().to_string()
+        };
+
+        validate_macro_action(&macro_def.action)?;
+
+        let (next_macros, snap) = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AppError::Internal("Input state lock poisoned.".into()))?;
+            if let Some(existing) = guard.macros.iter_mut().find(|m| m.id == macro_def.id) {
+                *existing = macro_def;
+            } else {
+                if guard.macros.len() >= MAX_CUSTOM_MACROS {
+                    return Err(AppError::Validation(format!(
+                        "Maximum of {MAX_CUSTOM_MACROS} custom macros reached."
+                    )));
+                }
+                guard.macros.push(macro_def);
+            }
+            (guard.macros.clone(), guard.clone())
+        };
+        self.peer_ctx.save_custom_macros(next_macros.clone())?;
+        let _ = self.snapshot_tx.send(snap.clone());
+        self.broadcast_macros(&next_macros).await;
+        Ok(snap)
+    }
+
+    pub async fn delete_macro(&self, macro_id: &str) -> AppResult<InputSnapshot> {
+        let trimmed = macro_id.trim();
+        let (next_macros, snap) = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AppError::Internal("Input state lock poisoned.".into()))?;
+            guard.macros.retain(|m| m.id != trimmed);
+            (guard.macros.clone(), guard.clone())
+        };
+        self.peer_ctx.save_custom_macros(next_macros.clone())?;
+        let _ = self.snapshot_tx.send(snap.clone());
+        self.broadcast_macros(&next_macros).await;
+        Ok(snap)
+    }
+
+    pub async fn reset_default_macros(&self) -> AppResult<InputSnapshot> {
+        let defaults = default_starter_macros();
+        self.peer_ctx.save_custom_macros(defaults.clone())?;
+        let snap = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AppError::Internal("Input state lock poisoned.".into()))?;
+            guard.macros = defaults.clone();
+            guard.clone()
+        };
+        let _ = self.snapshot_tx.send(snap.clone());
+        self.broadcast_macros(&defaults).await;
+        Ok(snap)
+    }
+
+    pub async fn trigger_macro_by_id(&self, macro_id: &str) -> AppResult<(String, InputSnapshot)> {
+        let trimmed = macro_id.trim();
+        let found = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|g| g.macros.iter().find(|m| m.id == trimmed).cloned())
+            .ok_or_else(|| AppError::NotFound("Macro not found on this PC.".into()))?;
+
+        let label = found.label.clone();
+        match found.action {
+            MacroAction::KeyChord {
+                virtual_key,
+                modifiers,
+                ..
+            } => {
+                if !validate_macro_key_vk(virtual_key) {
+                    return Err(AppError::Validation("Disallowed macro key code.".into()));
+                }
+                let mod_vks: Vec<u16> = modifiers.into_iter().map(|m| m.virtual_key()).collect();
+                let input = Arc::clone(&self.input);
+                tokio::task::spawn_blocking(move || input.send_key_chord(virtual_key, &mod_vks))
+                    .await
+                    .map_err(|e| AppError::Platform(format!("Key chord failed: {e}")))?;
+            }
+            MacroAction::LaunchApp { exe_path, args } => {
+                let validated = validate_macro_exe_path(&exe_path)?;
+                let input = Arc::clone(&self.input);
+                tokio::task::spawn_blocking(move || {
+                    input.launch_whitelisted_app(&validated, &args)
+                })
+                .await
+                .map_err(|e| AppError::Platform(format!("App launch task failed: {e}")))??;
+            }
+            MacroAction::OpenUrl { url } => {
+                if !is_valid_http_url(&url) {
+                    return Err(AppError::Validation(
+                        "Blocked unsafe or invalid macro URL.".into(),
+                    ));
+                }
+                self.peer_ctx.open_macro_url(&url)?;
+            }
+            MacroAction::SystemAction { action } => {
+                let input = Arc::clone(&self.input);
+                tokio::task::spawn_blocking(move || match action {
+                    SystemMacroKind::LockPc => input.lock_workstation(),
+                    SystemMacroKind::ScreenOff => {
+                        input.trigger_movie_hotkey(MovieHotkey::ScreenOff)
+                    }
+                    SystemMacroKind::ToggleMute => input.send_key_chord(0xAD, &[]),
+                    SystemMacroKind::SnippingTool => input.send_key_chord(0x53, &[0x5B, 0x10]),
+                    SystemMacroKind::DisplaySwitch => input.send_key_chord(0x50, &[0x5B]),
+                    SystemMacroKind::TaskManager => input.send_key_chord(0x1B, &[0x11, 0x10]),
+                })
+                .await
+                .map_err(|e| AppError::Platform(format!("System macro failed: {e}")))?;
+            }
+        }
+
+        let snap = self.record_event(format!("Macro: {label}"));
+        Ok((label, snap))
     }
 
     pub fn subscribe(&self) -> watch::Receiver<InputSnapshot> {
@@ -235,7 +424,77 @@ impl InputService {
                     tokio::task::spawn_blocking(move || input.trigger_movie_hotkey(hotkey)).await;
                 let _ = self.record_event(format!("Hotkey: {}", hotkey.wire_value()));
             }
+            EVENT_INPUT_MACROS_REQ => {
+                self.send_macros_to_peer(&peer_device_id).await;
+            }
+            EVENT_INPUT_MACRO_TRIGGER => {
+                let Some(macro_id) = payload
+                    .get("macroId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return;
+                };
+                let (ok, label, message) = match self.trigger_macro_by_id(macro_id).await {
+                    Ok((lbl, _)) => (true, lbl.clone(), format!("Executed {lbl}")),
+                    Err(err) => (false, String::new(), err.to_string()),
+                };
+                if let Some(server) = self.server.read().await.clone() {
+                    let mut reply = Map::new();
+                    reply.insert("macroId".to_string(), json!(macro_id));
+                    reply.insert("ok".to_string(), json!(ok));
+                    reply.insert("label".to_string(), json!(label));
+                    reply.insert("message".to_string(), json!(message));
+                    let env = WireEnvelope::new(
+                        Uuid::new_v4().to_string(),
+                        EVENT_INPUT_MACRO_ACK,
+                        self.clock.now_ms(),
+                        reply,
+                    );
+                    let _ = server.send_to_client(&peer_device_id, &env).await;
+                }
+            }
             _ => {}
+        }
+    }
+
+    async fn send_macros_to_peer(&self, peer_device_id: &str) {
+        let macros = self
+            .state
+            .lock()
+            .map(|g| {
+                g.macros
+                    .iter()
+                    .map(CustomMacro::to_remote_view)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if let Some(server) = self.server.read().await.clone() {
+            let mut payload = Map::new();
+            payload.insert("macros".to_string(), json!(macros));
+            let env = WireEnvelope::new(
+                Uuid::new_v4().to_string(),
+                EVENT_INPUT_MACROS,
+                self.clock.now_ms(),
+                payload,
+            );
+            let _ = server.send_to_client(peer_device_id, &env).await;
+        }
+    }
+
+    async fn broadcast_macros(&self, macros: &[CustomMacro]) {
+        if let Some(server) = self.server.read().await.clone() {
+            let views: Vec<_> = macros.iter().map(CustomMacro::to_remote_view).collect();
+            let mut payload = Map::new();
+            payload.insert("macros".to_string(), json!(views));
+            let env = WireEnvelope::new(
+                Uuid::new_v4().to_string(),
+                EVENT_INPUT_MACROS,
+                self.clock.now_ms(),
+                payload,
+            );
+            let _ = server.broadcast_to_connected_clients(&env).await;
         }
     }
 
@@ -268,6 +527,7 @@ impl InputService {
             payload,
         );
         let _ = server.send_to_client(&peer_device_id, &env).await;
+        self.send_macros_to_peer(&peer_device_id).await;
     }
 
     async fn handle_udp_event(&self, ev: IncomingUdpInputEvent) {
@@ -303,4 +563,37 @@ fn parse_delta(payload: &Map<String, Value>, key: &str) -> Option<i32> {
         .get(key)
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok())
+}
+
+fn validate_macro_action(action: &MacroAction) -> AppResult<()> {
+    match action {
+        MacroAction::KeyChord {
+            virtual_key,
+            key_label,
+            ..
+        } => {
+            if !validate_macro_key_vk(*virtual_key) {
+                return Err(AppError::Validation(
+                    "Selected key is not permitted in Custom Macros.".into(),
+                ));
+            }
+            if key_label.trim().is_empty() {
+                return Err(AppError::Validation("Key label cannot be empty.".into()));
+            }
+            Ok(())
+        }
+        MacroAction::LaunchApp { exe_path, .. } => {
+            let _ = validate_macro_exe_path(exe_path)?;
+            Ok(())
+        }
+        MacroAction::OpenUrl { url } => {
+            if !is_valid_http_url(url) {
+                return Err(AppError::Validation(
+                    "Macro URL must be a valid http:// or https:// address.".into(),
+                ));
+            }
+            Ok(())
+        }
+        MacroAction::SystemAction { .. } => Ok(()),
+    }
 }

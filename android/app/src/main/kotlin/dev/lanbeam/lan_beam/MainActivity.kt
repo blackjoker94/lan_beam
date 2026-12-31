@@ -2,7 +2,6 @@ package dev.lanbeam.lan_beam
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -17,32 +16,29 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
-import android.media.AudioTrack
 import android.media.ImageReader
 import android.media.MediaRecorder
-import android.media.Ringtone
-import android.media.RingtoneManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.provider.Settings
-import android.telephony.TelephonyManager
+import android.view.KeyEvent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
@@ -53,11 +49,15 @@ class MainActivity : FlutterActivity() {
         private const val CAPTURE_CHANNEL = "dev.lanbeam.lan_beam/capture"
         private const val CAPTURE_EVENTS_CHANNEL = "dev.lanbeam.lan_beam/capture_events"
         private const val CLIPBOARD_CHANNEL = "dev.lanbeam.lan_beam/clipboard"
+        private const val BRIDGE_CHANNEL = "dev.lanbeam.lan_beam/bridge"
+        private const val BRIDGE_EVENTS_CHANNEL = "dev.lanbeam.lan_beam/bridge_events"
+        const val EXTRA_QS_ACTION = "dev.lanbeam.lan_beam.extra.QS_ACTION"
         private const val MAX_CLIPBOARD_IMAGE_BYTES = 10 * 1024 * 1024
         private const val MAX_CLIPBOARD_CACHE_FILES = 10
         private const val REQ_PHONE_STATE = 4507
         private const val REQ_RECORD_AUDIO = 4508
         private const val REQ_CAMERA = 4509
+        private const val REQ_POST_NOTIFICATIONS = 4510
         private const val MIC_SAMPLE_RATE = 16000
         private const val MIC_CHUNK_BYTES = 640
         private const val CAM_MIN_FRAME_INTERVAL_MS = 150L
@@ -65,25 +65,16 @@ class MainActivity : FlutterActivity() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var eventSink: EventChannel.EventSink? = null
     private var captureEventSink: EventChannel.EventSink? = null
-    private var phoneStateReceiver: BroadcastReceiver? = null
-    private var locatorRingtone: Ringtone? = null
-    private var previousAlarmVolume: Int? = null
-    private var stopRingRunnable: Runnable? = null
     private var pendingPhoneStateResult: MethodChannel.Result? = null
     private var pendingMicPermResult: MethodChannel.Result? = null
     private var pendingCamPermResult: MethodChannel.Result? = null
+    private var pendingNotifPermResult: MethodChannel.Result? = null
+    private var pendingClipboardBeamOnFocus: Boolean = false
 
     private val micRunning = AtomicBoolean(false)
     private var micThread: Thread? = null
     private var audioRecord: AudioRecord? = null
-
-    private val audioPlayRunning = AtomicBoolean(false)
-    private var audioPlayThread: Thread? = null
-    private var audioTrack: AudioTrack? = null
-    private var audioPlayQueue: ArrayBlockingQueue<ByteArray>? = null
-    private var audioPlaybackGain: Float = 1.0f
 
     private var camThread: HandlerThread? = null
     private var camHandler: Handler? = null
@@ -162,11 +153,11 @@ class MainActivity : FlutterActivity() {
                     "startLocatorRing" -> {
                         val rawDuration = call.argument<Int>("durationSec") ?: 20
                         val durationSec = rawDuration.coerceIn(1, 60)
-                        startLocatorRing(durationSec)
+                        LanBeamBridgeRuntime.startLocatorRing(this, durationSec)
                         result.success(true)
                     }
                     "stopLocatorRing" -> {
-                        stopLocatorRing()
+                        LanBeamBridgeRuntime.stopLocatorRing(this)
                         result.success(true)
                     }
                     else -> result.notImplemented()
@@ -176,22 +167,13 @@ class MainActivity : FlutterActivity() {
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, CONTINUITY_EVENTS_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    eventSink = events
-                    registerPhoneStateReceiver()
-                    LanBeamNotificationListenerService.onNotificationReceived = { payload ->
-                        eventSink?.success(
-                            mapOf(
-                                "type" to "notification",
-                                "payload" to payload
-                            )
-                        )
-                    }
+                    LanBeamBridgeRuntime.continuityEventSink = events
+                    LanBeamBridgeRuntime.ensureContinuityHooks(this@MainActivity)
                 }
 
                 override fun onCancel(arguments: Any?) {
-                    LanBeamNotificationListenerService.onNotificationReceived = null
-                    unregisterPhoneStateReceiver()
-                    eventSink = null
+                    LanBeamBridgeRuntime.continuityEventSink = null
+                    LanBeamBridgeRuntime.clearContinuityHooksIfIdle()
                 }
             })
 
@@ -260,26 +242,22 @@ class MainActivity : FlutterActivity() {
                     "startAudioPlayback" -> {
                         val sampleRate = call.argument<Int>("sampleRate") ?: 48000
                         val channels = call.argument<Int>("channels") ?: 2
-                        result.success(startAudioPlayback(sampleRate, channels))
+                        result.success(LanBeamBridgeRuntime.startAudioPlayback(sampleRate, channels))
                     }
                     "writeAudioPcm" -> {
                         val pcm = call.argument<ByteArray>("pcm")
                         if (pcm != null && pcm.isNotEmpty()) {
-                            writeAudioPcm(pcm)
+                            LanBeamBridgeRuntime.writeAudioPcm(pcm)
                         }
                         result.success(true)
                     }
                     "setAudioPlaybackGain" -> {
                         val gain = (call.argument<Double>("gain") ?: 1.0).toFloat().coerceIn(0f, 1f)
-                        audioPlaybackGain = gain
-                        try {
-                            audioTrack?.setVolume(gain)
-                        } catch (_: Exception) {
-                        }
+                        LanBeamBridgeRuntime.setAudioPlaybackGain(gain)
                         result.success(true)
                     }
                     "stopAudioPlayback" -> {
-                        stopAudioPlayback()
+                        LanBeamBridgeRuntime.stopAudioPlayback()
                         result.success(true)
                     }
                     else -> result.notImplemented()
@@ -295,8 +273,100 @@ class MainActivity : FlutterActivity() {
                 override fun onCancel(arguments: Any?) {
                     captureEventSink = null
                     stopMicCapture()
-                    stopAudioPlayback()
+                    if (!LanBeamBridgeRuntime.isServiceRunning) {
+                        LanBeamBridgeRuntime.stopAudioPlayback()
+                    }
                     stopCamCapture()
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BRIDGE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getNotificationPermission" -> {
+                        result.success(hasPostNotificationsPermission())
+                    }
+                    "requestNotificationPermission" -> {
+                        if (hasPostNotificationsPermission() ||
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                        ) {
+                            result.success(true)
+                        } else {
+                            pendingNotifPermResult?.success(false)
+                            pendingNotifPermResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQ_POST_NOTIFICATIONS
+                            )
+                        }
+                    }
+                    "startOrUpdateBridge" -> {
+                        applyBridgeRuntimeArgs(call)
+
+                        val started = try {
+                            val svcIntent = Intent(this, LanBeamBridgeService::class.java).apply {
+                                action = LanBeamBridgeService.ACTION_START_OR_UPDATE
+                            }
+                            ContextCompat.startForegroundService(this, svcIntent)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        LanBeamBridgeRuntime.requestTileUpdates(this)
+                        result.success(started)
+                    }
+                    "syncRuntimeState" -> {
+                        applyBridgeRuntimeArgs(call)
+                        LanBeamBridgeRuntime.requestTileUpdates(this)
+                        result.success(true)
+                    }
+                    "moveToBackground" -> {
+                        result.success(moveTaskToBack(true))
+                    }
+                    "stopBridge" -> {
+                        try {
+                            stopService(Intent(this, LanBeamBridgeService::class.java))
+                        } catch (_: Exception) {
+                        }
+                        LanBeamBridgeRuntime.isServiceRunning = false
+                        LanBeamBridgeRuntime.requestTileUpdates(this)
+                        result.success(true)
+                    }
+                    "isBridgeRunning" -> {
+                        result.success(LanBeamBridgeRuntime.isServiceRunning)
+                    }
+                    "vibrateWakePulse" -> {
+                        LanBeamBridgeRuntime.vibrateWakePulse(this)
+                        result.success(true)
+                    }
+                    "openBatteryOptimizationSettings" -> {
+                        try {
+                            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            startActivity(intent)
+                        } catch (_: Exception) {
+                            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", packageName, null)
+                            }
+                            startActivity(fallback)
+                        }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, BRIDGE_EVENTS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    LanBeamBridgeRuntime.bridgeEventSink = events
+                    if (events != null) {
+                        LanBeamBridgeRuntime.flushPendingBridgeCommands(events)
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    LanBeamBridgeRuntime.bridgeEventSink = null
                 }
             })
 
@@ -499,105 +569,6 @@ class MainActivity : FlutterActivity() {
         audioRecord = null
     }
 
-    private fun startAudioPlayback(sampleRate: Int, channels: Int): Boolean {
-        stopAudioPlayback()
-        return try {
-            val chMask = if (channels <= 1) {
-                AudioFormat.CHANNEL_OUT_MONO
-            } else {
-                AudioFormat.CHANNEL_OUT_STEREO
-            }
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                chMask,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuf <= 0) return false
-            val bufSize = maxOf(minBuf * 2, 7680)
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                .build()
-            val fmt = AudioFormat.Builder()
-                .setSampleRate(sampleRate)
-                .setChannelMask(chMask)
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .build()
-            val builder = AudioTrack.Builder()
-                .setAudioAttributes(attrs)
-                .setAudioFormat(fmt)
-                .setBufferSizeInBytes(bufSize)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            }
-            val track = builder.build()
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
-                return false
-            }
-            val queue = ArrayBlockingQueue<ByteArray>(6)
-            audioTrack = track
-            audioPlayQueue = queue
-            audioPlayRunning.set(true)
-            track.setVolume(audioPlaybackGain)
-            track.play()
-
-            val thread = Thread({
-                while (audioPlayRunning.get()) {
-                    try {
-                        val chunk = queue.take()
-                        if (!audioPlayRunning.get()) break
-                        track.write(chunk, 0, chunk.size)
-                    } catch (_: InterruptedException) {
-                        break
-                    } catch (_: Exception) {
-                    }
-                }
-            }, "LanBeamAudioPlayback")
-            thread.isDaemon = true
-            audioPlayThread = thread
-            thread.start()
-            true
-        } catch (_: Exception) {
-            stopAudioPlayback()
-            false
-        }
-    }
-
-    private fun writeAudioPcm(pcm: ByteArray) {
-        val queue = audioPlayQueue ?: return
-        if (!audioPlayRunning.get()) return
-        if (!queue.offer(pcm)) {
-            // Drop oldest chunk to keep wireless listening latency bounded.
-            queue.poll()
-            queue.offer(pcm)
-        }
-    }
-
-    private fun stopAudioPlayback() {
-        audioPlayRunning.set(false)
-        audioPlayThread?.interrupt()
-        try {
-            audioPlayThread?.join(250)
-        } catch (_: Exception) {
-        }
-        audioPlayThread = null
-        audioPlayQueue?.clear()
-        audioPlayQueue = null
-        try {
-            audioTrack?.pause()
-            audioTrack?.flush()
-            audioTrack?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            audioTrack?.release()
-        } catch (_: Exception) {
-        }
-        audioTrack = null
-    }
-
     @SuppressLint("MissingPermission")
     private fun startCamCapture(useFront: Boolean): Boolean {
         stopCamCapture()
@@ -736,113 +707,102 @@ class MainActivity : FlutterActivity() {
         return enabled.split(":").any { it.equals(flat, ignoreCase = true) }
     }
 
-    private fun registerPhoneStateReceiver() {
-        if (phoneStateReceiver != null) return
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
-                val rawState = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-                val mapped = when (rawState) {
-                    TelephonyManager.EXTRA_STATE_RINGING -> "ringing"
-                    TelephonyManager.EXTRA_STATE_OFFHOOK -> "offhook"
-                    else -> "idle"
-                }
-                eventSink?.success(
+    private fun hasPostNotificationsPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleQsIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleQsIntent(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pendingClipboardBeamOnFocus) {
+            pendingClipboardBeamOnFocus = false
+            LanBeamBridgeRuntime.dispatchBridgeCommand(mapOf("action" to "beam_clipboard"))
+        }
+    }
+
+    private fun handleQsIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(EXTRA_QS_ACTION)?.takeIf { it.isNotBlank() } ?: return
+        intent.removeExtra(EXTRA_QS_ACTION)
+        if (action == "beam_clipboard") {
+            if (hasWindowFocus()) {
+                LanBeamBridgeRuntime.dispatchBridgeCommand(mapOf("action" to "beam_clipboard"))
+            } else {
+                pendingClipboardBeamOnFocus = true
+            }
+        } else {
+            LanBeamBridgeRuntime.dispatchBridgeCommand(mapOf("action" to action))
+        }
+    }
+
+    private fun applyBridgeRuntimeArgs(call: MethodCall) {
+        LanBeamBridgeRuntime.activePcName =
+            call.argument<String>("activePcName") ?: "LanBeam"
+        LanBeamBridgeRuntime.isPcOnline =
+            call.argument<Boolean>("isPcOnline") ?: false
+        LanBeamBridgeRuntime.playerName =
+            call.argument<String>("playerName") ?: "PC Media"
+        LanBeamBridgeRuntime.playerTitle =
+            call.argument<String>("playerTitle") ?: "Ready"
+        LanBeamBridgeRuntime.pcVolumePercent =
+            (call.argument<Int>("volumePercent") ?: 50).coerceIn(0, 100)
+        LanBeamBridgeRuntime.isPcMuted =
+            call.argument<Boolean>("isMuted") ?: false
+        LanBeamBridgeRuntime.isPrivateListening =
+            call.argument<Boolean>("isPrivateListening") ?: false
+        LanBeamBridgeRuntime.lockScreenMediaEnabled =
+            call.argument<Boolean>("lockScreenMediaEnabled") ?: true
+        LanBeamBridgeRuntime.volumeRockerControlsPc =
+            call.argument<Boolean>("volumeRockerControlsPc") ?: false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        LanBeamBridgeRuntime.dispatchIfListening(mapOf("action" to "refresh_permissions"))
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (LanBeamBridgeRuntime.volumeRockerControlsPc && LanBeamBridgeRuntime.isPcOnline) {
+            val delta = when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> 5
+                KeyEvent.KEYCODE_VOLUME_DOWN -> -5
+                else -> 0
+            }
+            if (delta != 0) {
+                val next = (LanBeamBridgeRuntime.pcVolumePercent + delta).coerceIn(0, 100)
+                LanBeamBridgeRuntime.pcVolumePercent = next
+                LanBeamBridgeRuntime.dispatchBridgeCommand(
                     mapOf(
-                        "type" to "call_state",
-                        "state" to mapped
+                        "action" to "volume_set",
+                        "volumePercent" to next
                     )
                 )
+                return true
             }
         }
-        val filter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(receiver, filter)
-        }
-        phoneStateReceiver = receiver
+        return super.onKeyDown(keyCode, event)
     }
 
-    private fun unregisterPhoneStateReceiver() {
-        val receiver = phoneStateReceiver ?: return
-        try {
-            unregisterReceiver(receiver)
-        } catch (_: Exception) {
-        }
-        phoneStateReceiver = null
-    }
-
-    private fun startLocatorRing(durationSec: Int) {
-        stopLocatorRing(emitIdle = false)
-
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-            previousAlarmVolume = currentVol
-            val targetVol = ((maxVol * 4) / 5).coerceAtLeast(1)
-            if (currentVol < targetVol) {
-                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
-            }
-
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val ringtone = RingtoneManager.getRingtone(applicationContext, uri)
-            if (ringtone != null) {
-                ringtone.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ringtone.isLooping = true
-                }
-                ringtone.play()
-                locatorRingtone = ringtone
-            }
-
-            eventSink?.success(
-                mapOf(
-                    "type" to "locator_state",
-                    "ringing" to true
-                )
-            )
-
-            val runnable = Runnable { stopLocatorRing(emitIdle = true) }
-            stopRingRunnable = runnable
-            mainHandler.postDelayed(runnable, durationSec * 1000L)
-        } catch (_: Exception) {
-            stopLocatorRing(emitIdle = true)
-        }
-    }
-
-    private fun stopLocatorRing(emitIdle: Boolean = true) {
-        stopRingRunnable?.let { mainHandler.removeCallbacks(it) }
-        stopRingRunnable = null
-
-        try {
-            locatorRingtone?.stop()
-        } catch (_: Exception) {
-        }
-        locatorRingtone = null
-
-        previousAlarmVolume?.let { prev ->
-            try {
-                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, prev, 0)
-            } catch (_: Exception) {
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (LanBeamBridgeRuntime.volumeRockerControlsPc && LanBeamBridgeRuntime.isPcOnline) {
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                return true
             }
         }
-        previousAlarmVolume = null
-
-        if (emitIdle) {
-            eventSink?.success(
-                mapOf(
-                    "type" to "locator_state",
-                    "ringing" to false
-                )
-            )
-        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onRequestPermissionsResult(
@@ -866,6 +826,10 @@ class MainActivity : FlutterActivity() {
                 pendingCamPermResult?.success(granted)
                 pendingCamPermResult = null
             }
+            REQ_POST_NOTIFICATIONS -> {
+                pendingNotifPermResult?.success(granted)
+                pendingNotifPermResult = null
+            }
         }
     }
 
@@ -876,12 +840,25 @@ class MainActivity : FlutterActivity() {
         pendingMicPermResult = null
         pendingCamPermResult?.success(false)
         pendingCamPermResult = null
+        pendingNotifPermResult?.success(false)
+        pendingNotifPermResult = null
         stopMicCapture()
-        stopAudioPlayback()
         stopCamCapture()
-        LanBeamNotificationListenerService.onNotificationReceived = null
-        unregisterPhoneStateReceiver()
-        stopLocatorRing(emitIdle = false)
         super.onDestroy()
+        if (!isChangingConfigurations && LanBeamBridgeRuntime.bridgeEventSink == null) {
+            if (LanBeamBridgeRuntime.isServiceRunning) {
+                try {
+                    stopService(Intent(this, LanBeamBridgeService::class.java))
+                } catch (_: Exception) {
+                }
+                LanBeamBridgeRuntime.isServiceRunning = false
+            }
+            LanBeamBridgeRuntime.isPcOnline = false
+            LanBeamBridgeRuntime.isPrivateListening = false
+            LanBeamBridgeRuntime.stopAudioPlayback()
+            LanBeamBridgeRuntime.clearContinuityHooksIfIdle()
+            LanBeamBridgeRuntime.stopLocatorRing(this, emitIdle = false)
+            LanBeamBridgeRuntime.requestTileUpdates(this)
+        }
     }
 }

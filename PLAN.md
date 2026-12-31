@@ -484,9 +484,18 @@ All 10 screens share the **v5 Flagship Optical Glass & Live Signal Studio** desi
 | **`v1.4–v2.0` · Phases 8–10** | Windows (Rust + Tauri v2) | PC↔PC Mesh, Auto-Backup & Live Session Console | `1440×900` | `node_5128952376755477010` |
 | **`v2.1` · Features 1.1/1.4/1.5/2.6** | Windows (Rust + Tauri v2) | Windows Studio v2.1 (Private Listening, Image Clipboard, Folder/Resume, Macro Deck) | `1440×900` | `node_9165731628876716410` |
 | **`v2.1` · Features 1.1/1.4/1.5/2.6** | Android (Flutter) | Android Companion v2.1 (Private Listening, Image Clipboard, Folder/Resume, Macro Deck) | `390×844` | `node_8198737101661932972` |
+| **`v2.2` · Phase 12** | Android (Flutter + Native) | Android Companion v2.2 (Background Bridge, Lock-Screen Remote, Quick Settings Tiles & Wake PC Screen) | `390×844` | `node_15709031321377524620` |
+| **`v2.2` · Phase 12** | Windows (Rust + Tauri v2) | Windows Studio v2.2 (Auto-Start Minimized & Wake Screen Hotkey) | `1440×900` | `node_1542527479591432457` |
 
 ### `v2.1` Summary
 - **1.1 Private Listening (`PC Audio → Phone`)**: WASAPI Loopback → framed `LBA1` stereo 16-bit LE PCM (`48 kHz`) over pinned TLS 1.3 (`GET /api/v1/audio/listen`) → Android `AudioTrack` with bounded drop-oldest queue.
 - **1.4 Image & Screenshot Clipboard Sync**: Memory-only lossless PNG sync (`POST /api/v1/clipboard/image`, `GET /api/v1/clipboard/image/current`, `GET /api/v1/clipboard/image/{imageId}`) with Win32 `CF_DIB`/`"PNG"` clipboard support and Android `LanBeamClipboardFileProvider`.
 - **1.5 Resumable Transfers & Whole-Folder Drop**: Preserved sanitized `relativePath` directory trees, byte-offset resume (`?offset=<N>` uploads / RFC 9110 `Range: bytes=<N>-` `206` downloads), and immediate `.lanbeam.part` cleanup on explicit `Cancel`.
 - **2.6 Custom Macro Deck**: PC-owned, DPAPI-persisted customizable tiles (`KeyChord`, whitelisted `.exe`/`.lnk` `LaunchApp`, `http`/`https` `OpenUrl`, `SystemAction`) synced read-only to Android (`input.macros`, no raw paths) and triggered strictly by ID (`input.macro_trigger`).
+
+### `v2.2` Summary
+- **Always-On Background Bridge (`LanBeamBridgeService`)**: Persistent Android `connectedDevice|mediaPlayback` foreground service keeping pinned TLS WSS, Private Listening `AudioTrack`, Call Auto-Pause, 2FA/OTP mirroring, and Find My Phone alive when the screen locks or app is backgrounded.
+- **Lock-Screen Media Remote & Volume Rocker**: Framework `MediaSession` + `Notification.MediaStyle` (`-5s`, `Play/Pause`, `+5s`, `Mute`, `Stop Audio` / `Wake Screen`) and opt-in `VolumeProvider` hardware volume rocker → PC volume (`±5%`, with `MainActivity.onKeyDown` fallback).
+- **4 Android Quick Settings Tiles (`TileService`)**: `PC Play/Pause`, `Private Listen`, `Beam Clipboard` (window-focus safe), and `Wake PC / Screen` (wakes display when online, sends WoL when offline with saved MAC).
+- **Tactile Wake PC Screen with Vibrate**: Prominent **`Wake PC Screen`** button on Media Remote and Couch Trackpad firing a distinct haptic pulse (`HapticFeedback.heavyImpact()` + native `Vibrator`/`VibrationEffect`) and sending `input.hotkey` `"screen_wake"` (`SetThreadExecutionState` + `SC_MONITORPOWER -1` + zero-net `SendInput` mouse jiggle).
+- **Windows Auto-Start Minimized to Tray**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LanBeam` with `--minimized`, `tauri.conf.json` `visible: false`, tray `CheckMenuItem`, and bottom dock `Auto-Start` toggle.

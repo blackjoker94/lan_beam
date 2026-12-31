@@ -1,10 +1,10 @@
-﻿# LanBeam `v2.1.0`
+﻿# LanBeam `v2.2.0`
 
 **100% offline local-network bridge** connecting a **Windows PC Hub** (`windows-pc/` — Rust + Tauri v2) and an **Android Companion** (`lib/` + `android/` — Flutter / Dart) over the shared **`lanbeam/1`** wire protocol. No internet, no cloud relay, no user accounts, and no USB cables required.
 
 ---
 
-## Features (`v1.0` → `v2.1`)
+## Features (`v1.0` → `v2.2`)
 
 | Version | Phase | Capabilities |
 | :- | :- | :--- |
@@ -19,6 +19,7 @@
 | **`v1.5`** | **9** | **Zero-Copy File Browser & `HTTP 206`** — Browse pinned PC folders and scrub full-quality media directly via authenticated RFC 9110 Range requests and a localhost-only proxy. |
 | **`v2.0`** | **10** | **Screen Peek, Screenshot Grab & LAN Mic/Cam** — Multi-monitor Win32 GDI PNG screenshots & live multipart Peek, authenticated binary `UDP :45823` / HTTPS LAN Mic (monitor OFF by default), and Camera2 JPEG LAN Cam with localhost-only OBS/VLC MJPEG output. |
 | **`v2.1`** | **11** | **Private Listening, Image Clipboard, Resumable Folders & Macro Deck** — `LBA1` WASAPI loopback PC Audio → Phone (`GET /api/v1/audio/listen`), memory-only lossless PNG image clipboard sync (`CF_DIB`/`PNG` + Android `FileProvider`), preserved `relativePath` whole-folder drops with `?offset=` / HTTP `Range` `206` resume, and PC-owned DPAPI Custom Macro Deck tiles synced read-only to Android. |
+| **`v2.2`** | **12** | **Always-On Background Bridge, Lock-Screen Remote, Quick Settings Tiles, Tactile Wake Screen & Windows Auto-Start** — Persistent Android `connectedDevice\|mediaPlayback` foreground service (`LanBeamBridgeService`) keeping TLS WSS, Private Listening, Call Auto-Pause, 2FA/OTP mirroring, and Find My Phone alive when locked; framework `MediaSession` lock-screen controls & hardware Volume Rocker → PC Volume (`±5%`); 4 Quick Settings tiles (`PC Play/Pause`, `Private Listen`, `Beam Clipboard`, `Wake PC / Screen`); tactile vibrating **`Wake PC Screen`** button (`SC_MONITORPOWER -1` + zero-net mouse jiggle); and Windows Registry Run auto-start minimized to tray (`--minimized`). |
 
 ---
 

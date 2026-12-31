@@ -37,6 +37,9 @@ final class CaptureRepoImpl implements CaptureRepo {
       StreamController<double>.broadcast();
   final StreamController<double> _pcAudioVuCtrl =
       StreamController<double>.broadcast();
+  final StreamController<bool> _pcAudioActiveCtrl =
+      StreamController<bool>.broadcast();
+  bool _pcAudioActive = false;
   final StreamController<int> _camFramesCtrl =
       StreamController<int>.broadcast();
   final StreamController<CaptureStreamStoppedEvent> _streamStoppedCtrl =
@@ -85,6 +88,15 @@ final class CaptureRepoImpl implements CaptureRepo {
 
   @override
   Stream<double> get pcAudioVuLevelStream => _pcAudioVuCtrl.stream;
+
+  @override
+  Stream<bool> get pcAudioActiveStream => _pcAudioActiveCtrl.stream;
+
+  @override
+  bool get isPcAudioActive => _pcAudioActive;
+
+  @override
+  String? get activePcAudioPeerId => _pcAudioPeerId;
 
   @override
   Stream<int> get camFramesSentStream => _camFramesCtrl.stream;
@@ -839,6 +851,10 @@ final class CaptureRepoImpl implements CaptureRepo {
         );
       }
       await _captureService.setAudioPlaybackGain(_pcAudioGain);
+      _pcAudioActive = true;
+      if (!_pcAudioActiveCtrl.isClosed) {
+        _pcAudioActiveCtrl.add(true);
+      }
 
       final parser = LanAudioFrameParser();
       unawaited(
@@ -921,14 +937,19 @@ final class CaptureRepoImpl implements CaptureRepo {
     required bool emitStoppedEvent,
     String? reason,
   }) async {
-    final hadActive = _pcAudioClient != null || _pcAudioPeerId != null;
+    final hadActive =
+        _pcAudioClient != null || _pcAudioPeerId != null || _pcAudioActive;
     final client = _pcAudioClient;
     _pcAudioClient = null;
     _pcAudioPeerId = null;
+    _pcAudioActive = false;
     client?.close(force: true);
     await _captureService.stopAudioPlayback();
     if (!_pcAudioVuCtrl.isClosed) {
       _pcAudioVuCtrl.add(0.0);
+    }
+    if (hadActive && !_pcAudioActiveCtrl.isClosed) {
+      _pcAudioActiveCtrl.add(false);
     }
     if (emitStoppedEvent && hadActive && !_streamStoppedCtrl.isClosed) {
       _streamStoppedCtrl.add(
@@ -952,6 +973,7 @@ final class CaptureRepoImpl implements CaptureRepo {
     await _peekFrameCtrl.close();
     await _micVuCtrl.close();
     await _pcAudioVuCtrl.close();
+    await _pcAudioActiveCtrl.close();
     await _camFramesCtrl.close();
     await _streamStoppedCtrl.close();
   }

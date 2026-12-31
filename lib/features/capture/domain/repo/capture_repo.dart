@@ -9,6 +9,9 @@ abstract interface class CaptureRepo {
   Stream<Uint8List> get peekFrameStream;
   Stream<double> get micVuLevelStream;
   Stream<double> get pcAudioVuLevelStream;
+  Stream<bool> get pcAudioActiveStream;
+  bool get isPcAudioActive;
+  String? get activePcAudioPeerId;
   Stream<int> get camFramesSentStream;
   Stream<CaptureStreamStoppedEvent> get streamStoppedStream;
 

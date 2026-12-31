@@ -49,6 +49,9 @@ void main() {
     when(() => repo.micVuLevelStream).thenAnswer((_) => vuCtrl.stream);
     when(() => repo.pcAudioVuLevelStream)
         .thenAnswer((_) => pcAudioVuCtrl.stream);
+    when(() => repo.pcAudioActiveStream)
+        .thenAnswer((_) => const Stream<bool>.empty());
+    when(() => repo.isPcAudioActive).thenReturn(false);
     when(() => repo.camFramesSentStream).thenAnswer((_) => camCtrl.stream);
     when(() => repo.streamStoppedStream).thenAnswer((_) => stoppedCtrl.stream);
     when(() => repo.stopScreenPeek()).thenAnswer((_) async {});

@@ -32,6 +32,10 @@ void main() {
     when(() => repo.micVuLevelStream).thenAnswer((_) => micVuCtrl.stream);
     when(() => repo.pcAudioVuLevelStream)
         .thenAnswer((_) => pcAudioVuCtrl.stream);
+    when(() => repo.pcAudioActiveStream)
+        .thenAnswer((_) => const Stream<bool>.empty());
+    when(() => repo.isPcAudioActive).thenReturn(false);
+    when(() => repo.activePcAudioPeerId).thenReturn(null);
     when(() => repo.camFramesSentStream).thenAnswer((_) => camCtrl.stream);
     when(() => repo.streamStoppedStream).thenAnswer((_) => stoppedCtrl.stream);
     when(() => repo.startPcAudioListen('pc-1'))
@@ -123,5 +127,47 @@ void main() {
     verify(() => repo.stopPcAudioListen()).called(1);
 
     await cubit.close();
+  });
+
+  test('pcAudioActiveStream from CaptureIdle preserves active peer and survives syncActivePeer and loadDisplays', () async {
+    final activeCtrl = StreamController<bool>.broadcast();
+    addTearDown(activeCtrl.close);
+    when(() => repo.pcAudioActiveStream).thenAnswer((_) => activeCtrl.stream);
+    when(() => repo.activePcAudioPeerId).thenReturn('pc-1');
+    when(() => repo.listDisplays('pc-1')).thenAnswer(
+      (_) async => const ApiSuccess([
+        RemoteDisplayInfo(
+          id: 'd1',
+          name: 'Primary',
+          width: 1920,
+          height: 1080,
+          isPrimary: true,
+        ),
+      ]),
+    );
+
+    final cubit = CaptureCubit(repo);
+    addTearDown(cubit.close);
+
+    activeCtrl.add(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      cubit.state,
+      isA<CaptureLoaded>()
+          .having((s) => s.peerDeviceId, 'peerDeviceId', 'pc-1')
+          .having((s) => s.pcAudioActive, 'pcAudioActive', isTrue),
+    );
+
+    await cubit.syncActivePeer('pc-1');
+    verifyNever(() => repo.stopPcAudioListen());
+
+    await cubit.loadDisplays('pc-1');
+    expect(
+      cubit.state,
+      isA<CaptureLoaded>()
+          .having((s) => s.peerDeviceId, 'peerDeviceId', 'pc-1')
+          .having((s) => s.pcAudioActive, 'pcAudioActive', isTrue)
+          .having((s) => s.displays.length, 'displays.length', 1),
+    );
   });
 }

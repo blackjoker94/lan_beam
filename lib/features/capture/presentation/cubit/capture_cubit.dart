@@ -14,10 +14,19 @@ class CaptureCubit extends Cubit<CaptureState> {
   StreamSubscription<Uint8List>? _peekSub;
   StreamSubscription<double>? _micVuSub;
   StreamSubscription<double>? _pcAudioVuSub;
+  StreamSubscription<bool>? _pcAudioActiveSub;
   StreamSubscription<int>? _camSub;
   StreamSubscription<CaptureStreamStoppedEvent>? _stoppedSub;
 
-  CaptureCubit(this._repo) : super(const CaptureIdle()) {
+  CaptureCubit(this._repo)
+    : super(
+        _repo.isPcAudioActive
+            ? CaptureLoaded(
+                peerDeviceId: _repo.activePcAudioPeerId ?? '',
+                pcAudioActive: true,
+              )
+            : const CaptureIdle(),
+      ) {
     _peekSub = _repo.peekFrameStream.listen((frame) {
       if (isClosed) return;
       final cur = state;
@@ -37,6 +46,33 @@ class CaptureCubit extends Cubit<CaptureState> {
       final cur = state;
       if (cur is CaptureLoaded && cur.pcAudioActive) {
         emit(cur.copyWith(pcAudioVuLevel: level));
+      }
+    });
+    _pcAudioActiveSub = _repo.pcAudioActiveStream.listen((active) {
+      if (isClosed) return;
+      final activePeer = _repo.activePcAudioPeerId;
+      final cur = state;
+      if (cur is CaptureLoaded) {
+        final resolvedPeer =
+            (cur.peerDeviceId.isEmpty && activePeer != null)
+                ? activePeer
+                : cur.peerDeviceId;
+        if (cur.pcAudioActive != active || resolvedPeer != cur.peerDeviceId) {
+          emit(
+            cur.copyWith(
+              peerDeviceId: resolvedPeer,
+              pcAudioActive: active,
+              pcAudioVuLevel: active ? cur.pcAudioVuLevel : 0.0,
+            ),
+          );
+        }
+      } else if (active) {
+        emit(
+          CaptureLoaded(
+            peerDeviceId: activePeer ?? '',
+            pcAudioActive: true,
+          ),
+        );
       }
     });
     _camSub = _repo.camFramesSentStream.listen((count) {
@@ -81,6 +117,10 @@ class CaptureCubit extends Cubit<CaptureState> {
   Future<void> syncActivePeer(String? peerDeviceId) async {
     final cur = state;
     if (cur is! CaptureLoaded) return;
+    if (cur.peerDeviceId.isEmpty && peerDeviceId != null) {
+      emit(cur.copyWith(peerDeviceId: peerDeviceId));
+      return;
+    }
     if (cur.peerDeviceId == peerDeviceId) return;
     if (cur.isPeeking) await _repo.stopScreenPeek();
     if (cur.pcAudioActive) await _repo.stopPcAudioListen();
@@ -96,11 +136,15 @@ class CaptureCubit extends Cubit<CaptureState> {
     switch (res) {
       case ApiFailure(:final failure):
         final cur = state;
-        if (cur is CaptureLoaded) {
+        if (cur is CaptureLoaded &&
+            (cur.peerDeviceId == peerDeviceId || cur.peerDeviceId.isEmpty)) {
           emit(
             cur
                 .copyWith(clearMessages: true)
-                .copyWith(actionError: failure.message),
+                .copyWith(
+                  peerDeviceId: peerDeviceId,
+                  actionError: failure.message,
+                ),
           );
         } else {
           emit(
@@ -114,11 +158,16 @@ class CaptureCubit extends Cubit<CaptureState> {
         final primary = data.where((d) => d.isPrimary).firstOrNull;
         final selected = primary?.id ?? data.firstOrNull?.id;
         final cur = state;
-        if (cur is CaptureLoaded && cur.peerDeviceId == peerDeviceId) {
+        if (cur is CaptureLoaded &&
+            (cur.peerDeviceId == peerDeviceId || cur.peerDeviceId.isEmpty)) {
           emit(
             cur
                 .copyWith(clearMessages: true)
-                .copyWith(displays: data, selectedDisplayId: selected),
+                .copyWith(
+                  peerDeviceId: peerDeviceId,
+                  displays: data,
+                  selectedDisplayId: selected,
+                ),
           );
         } else {
           emit(
@@ -432,6 +481,7 @@ class CaptureCubit extends Cubit<CaptureState> {
     await _peekSub?.cancel();
     await _micVuSub?.cancel();
     await _pcAudioVuSub?.cancel();
+    await _pcAudioActiveSub?.cancel();
     await _camSub?.cancel();
     await _stoppedSub?.cancel();
     await _repo.stopScreenPeek();

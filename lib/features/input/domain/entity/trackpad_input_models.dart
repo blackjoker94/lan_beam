@@ -48,7 +48,8 @@ enum InputMovieHotkey {
   fullscreen('fullscreen', 'Fullscreen'),
   subtitles('subtitles', 'Subtitles'),
   audioTrack('audio_track', 'Audio'),
-  screenOff('screen_off', 'Screen Off');
+  screenOff('screen_off', 'Screen Off'),
+  screenWake('screen_wake', 'Wake Screen');
 
   final String wireValue;
   final String label;

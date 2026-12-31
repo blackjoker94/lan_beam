@@ -183,6 +183,7 @@ pub enum MovieHotkey {
     Subtitles,
     AudioTrack,
     ScreenOff,
+    ScreenWake,
 }
 
 impl MovieHotkey {
@@ -192,6 +193,7 @@ impl MovieHotkey {
             Self::Subtitles => "subtitles",
             Self::AudioTrack => "audio_track",
             Self::ScreenOff => "screen_off",
+            Self::ScreenWake => "screen_wake",
         }
     }
 
@@ -201,6 +203,7 @@ impl MovieHotkey {
             "subtitles" => Some(Self::Subtitles),
             "audio_track" => Some(Self::AudioTrack),
             "screen_off" => Some(Self::ScreenOff),
+            "screen_wake" => Some(Self::ScreenWake),
             _ => None,
         }
     }
@@ -215,6 +218,7 @@ pub enum HotkeyDispatchPlan {
         modifier_keys: Vec<u16>,
     },
     MonitorPowerOff,
+    MonitorWake,
 }
 
 /// Pure-Rust router for pointer scaling, special keys, and player-aware movie hotkeys.
@@ -294,6 +298,9 @@ pub mod input_router {
         if hotkey == MovieHotkey::ScreenOff {
             return HotkeyDispatchPlan::MonitorPowerOff;
         }
+        if hotkey == MovieHotkey::ScreenWake {
+            return HotkeyDispatchPlan::MonitorWake;
+        }
         let kind = active_player.map_or(MediaPlayerKind::Unknown, |p| p.kind);
         let hwnd = active_player.map(|p| p.hwnd);
 
@@ -358,6 +365,7 @@ pub mod input_router {
                 },
             },
             MovieHotkey::ScreenOff => HotkeyDispatchPlan::MonitorPowerOff,
+            MovieHotkey::ScreenWake => HotkeyDispatchPlan::MonitorWake,
         }
     }
 }
@@ -711,6 +719,24 @@ mod win32_input {
                     WPARAM(SC_MONITORPOWER as usize),
                     LPARAM(2),
                 );
+            },
+            HotkeyDispatchPlan::MonitorWake => unsafe {
+                use windows::Win32::System::Power::{
+                    SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+                };
+                let _ = SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+                let _ = PostMessageW(
+                    Some(HWND_BROADCAST),
+                    WM_SYSCOMMAND,
+                    WPARAM(SC_MONITORPOWER as usize),
+                    LPARAM(-1),
+                );
+                // Submit +1 and -1 as separate SendInput calls so Windows never coalesces them.
+                let step_out = [mouse_input(1, 0, 0, MOUSEEVENTF_MOVE)];
+                let step_back = [mouse_input(-1, 0, 0, MOUSEEVENTF_MOVE)];
+                let input_size = std::mem::size_of::<INPUT>() as i32;
+                let _ = SendInput(&step_out, input_size);
+                let _ = SendInput(&step_back, input_size);
             },
             HotkeyDispatchPlan::KeyChord {
                 target_hwnd,

@@ -165,6 +165,25 @@ async fn custom_macro_deck_persists_validates_redacts_and_executes_by_id() {
     let (_, _) = svc.trigger_macro_by_id("m-lock").await.expect("run lock");
     assert!(svc.trigger_macro_by_id("m-does-not-exist").await.is_err());
 
+    svc.upsert_macro(CustomMacro {
+        id: "m-wake".into(),
+        label: "Wake Screen".into(),
+        icon: "monitor".into(),
+        accent: "signal".into(),
+        action: MacroAction::SystemAction {
+            action: SystemMacroKind::WakeScreen,
+        },
+    })
+    .await
+    .expect("upsert wake screen");
+    let (label_w, _) = svc.trigger_macro_by_id("m-wake").await.expect("run wake");
+    assert_eq!(label_w, "Wake Screen");
+    assert!(input_ctl.recorded_actions().contains(
+        &lanbeam_hub_lib::core::platform::input_send_win::RecordedInputAction::MovieHotkey(
+            lanbeam_hub_lib::core::platform::input_send_win::MovieHotkey::ScreenWake,
+        )
+    ));
+
     // 5. Delete and Reset Defaults work cleanly.
     let after_del = svc.delete_macro("m-term").await.expect("delete");
     assert!(!after_del.macros.iter().any(|m| m.id == "m-term"));

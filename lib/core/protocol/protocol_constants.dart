@@ -90,6 +90,7 @@ abstract final class ProtocolConstants {
     'transfer.resume.v1',
     'transfer.folder.v1',
     'input.macros.v1',
+    'input.screen_wake.v1',
   ];
 
   // HTTP Headers (lowercase for shelf/dart:io lookup consistency)

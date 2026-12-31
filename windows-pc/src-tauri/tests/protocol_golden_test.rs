@@ -412,3 +412,20 @@ fn v21_envelopes_audio_frame_and_relative_paths_match_golden_vectors() {
         );
     }
 }
+
+#[test]
+fn v22_wire_envelopes_and_screen_wake_hotkey() {
+    use lanbeam_hub_lib::core::platform::input_send_win::MovieHotkey;
+
+    let vectors = load_vectors();
+    for item in vectors["v22WireEnvelopes"].as_array().unwrap() {
+        let raw = serde_json::to_string(item).unwrap();
+        let decoded = WireEnvelope::decode(&raw).expect("decode v22 envelope");
+        let re_encoded = decoded.encode().expect("encode v22 envelope");
+        assert_eq!(WireEnvelope::decode(&re_encoded).unwrap(), decoded);
+    }
+    assert_eq!(
+        MovieHotkey::try_parse("screen_wake"),
+        Some(MovieHotkey::ScreenWake)
+    );
+}

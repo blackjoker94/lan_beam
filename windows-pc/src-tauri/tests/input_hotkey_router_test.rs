@@ -89,6 +89,14 @@ fn plans_player_aware_movie_hotkeys() {
         HotkeyDispatchPlan::MonitorPowerOff
     );
     assert_eq!(
+        input_router::plan_movie_hotkey(MovieHotkey::ScreenWake, Some(&pot)),
+        HotkeyDispatchPlan::MonitorWake
+    );
+    assert_eq!(
+        input_router::plan_movie_hotkey(MovieHotkey::ScreenWake, None),
+        HotkeyDispatchPlan::MonitorWake
+    );
+    assert_eq!(
         input_router::plan_movie_hotkey(MovieHotkey::Fullscreen, Some(&pot)),
         HotkeyDispatchPlan::KeyChord {
             target_hwnd: Some(10),

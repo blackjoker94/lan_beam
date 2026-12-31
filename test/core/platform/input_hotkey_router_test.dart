@@ -110,6 +110,23 @@ void main() {
       );
     });
 
+    test('screenWake returns MonitorWakePlan regardless of player', () {
+      expect(
+        InputHotkeyRouter.planMovieHotkey(
+          hotkey: MovieHotkey.screenWake,
+          activePlayer: pot,
+        ),
+        const MonitorWakePlan(),
+      );
+      expect(
+        InputHotkeyRouter.planMovieHotkey(
+          hotkey: MovieHotkey.screenWake,
+          activePlayer: null,
+        ),
+        const MonitorWakePlan(),
+      );
+    });
+
     test('fullscreen maps per detected player', () {
       expect(
         InputHotkeyRouter.planMovieHotkey(

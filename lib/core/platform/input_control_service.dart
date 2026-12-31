@@ -223,6 +223,46 @@ final class WindowsInputControlService implements InputControlService {
           const WPARAM(SC_MONITORPOWER),
           const LPARAM(2),
         );
+      case MonitorWakePlan():
+        try {
+          final setExecutionState = DynamicLibrary.open('kernel32.dll')
+              .lookupFunction<
+                Uint32 Function(Uint32),
+                int Function(int)
+              >('SetThreadExecutionState');
+          setExecutionState(0x00000003); // ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        } catch (_) {
+          // Non-fatal fallback; SC_MONITORPOWER + mouse jiggle still execute.
+        }
+        PostMessage(
+          HWND(Pointer<Void>.fromAddress(_hwndBroadcast)),
+          WM_SYSCOMMAND,
+          const WPARAM(SC_MONITORPOWER),
+          const LPARAM(-1),
+        );
+        using((arena) {
+          final stepOut = arena<INPUT>(1);
+          stepOut[0].type = INPUT_MOUSE;
+          stepOut[0].mi
+            ..dx = 1
+            ..dy = 0
+            ..mouseData = 0
+            ..dwFlags = MOUSEEVENTF_MOVE
+            ..time = 0
+            ..dwExtraInfo = 0;
+          SendInput(1, stepOut, sizeOf<INPUT>());
+
+          final stepBack = arena<INPUT>(1);
+          stepBack[0].type = INPUT_MOUSE;
+          stepBack[0].mi
+            ..dx = -1
+            ..dy = 0
+            ..mouseData = 0
+            ..dwFlags = MOUSEEVENTF_MOVE
+            ..time = 0
+            ..dwExtraInfo = 0;
+          SendInput(1, stepBack, sizeOf<INPUT>());
+        });
       case HotkeyKeyChordPlan(
         :final targetHwnd,
         :final virtualKey,

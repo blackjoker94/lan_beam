@@ -480,6 +480,7 @@ pub enum InputMovieHotkey {
     Subtitles,
     AudioTrack,
     ScreenOff,
+    ScreenWake,
 }
 
 impl InputMovieHotkey {
@@ -489,6 +490,7 @@ impl InputMovieHotkey {
             Self::Subtitles => "Subtitles",
             Self::AudioTrack => "Audio",
             Self::ScreenOff => "Screen Off",
+            Self::ScreenWake => "Wake Screen",
         }
     }
 
@@ -499,6 +501,7 @@ impl InputMovieHotkey {
             Self::Subtitles => MovieHotkey::Subtitles,
             Self::AudioTrack => MovieHotkey::AudioTrack,
             Self::ScreenOff => MovieHotkey::ScreenOff,
+            Self::ScreenWake => MovieHotkey::ScreenWake,
         }
     }
 }
@@ -539,6 +542,7 @@ impl MacroModifier {
 pub enum SystemMacroKind {
     LockPc,
     ScreenOff,
+    WakeScreen,
     ToggleMute,
     SnippingTool,
     DisplaySwitch,
@@ -550,6 +554,7 @@ impl SystemMacroKind {
         match self {
             Self::LockPc => "System · Lock",
             Self::ScreenOff => "Monitor Off",
+            Self::WakeScreen => "Monitor On",
             Self::ToggleMute => "System · Mute",
             Self::SnippingTool => "Win+Shift+S",
             Self::DisplaySwitch => "Win+P",

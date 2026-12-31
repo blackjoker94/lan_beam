@@ -238,6 +238,9 @@ impl InputService {
                     SystemMacroKind::ScreenOff => {
                         input.trigger_movie_hotkey(MovieHotkey::ScreenOff)
                     }
+                    SystemMacroKind::WakeScreen => {
+                        input.trigger_movie_hotkey(MovieHotkey::ScreenWake)
+                    }
                     SystemMacroKind::ToggleMute => input.send_key_chord(0xAD, &[]),
                     SystemMacroKind::SnippingTool => input.send_key_chord(0x53, &[0x5B, 0x10]),
                     SystemMacroKind::DisplaySwitch => input.send_key_chord(0x50, &[0x5B]),

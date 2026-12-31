@@ -382,5 +382,6 @@ class _MovieHotkeysCard extends StatelessWidget {
     InputMovieHotkey.subtitles => Icons.subtitles_outlined,
     InputMovieHotkey.audioTrack => Icons.audiotrack_rounded,
     InputMovieHotkey.screenOff => Icons.monitor_rounded,
+    InputMovieHotkey.screenWake => Icons.wb_sunny_outlined,
   };
 }

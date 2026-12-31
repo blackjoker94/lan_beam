@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lan_beam/core/network/udp_input_channel.dart';
+import 'package:lan_beam/core/platform/input_hotkey_router.dart';
 import 'package:lan_beam/core/protocol/discovery_packet.dart';
 import 'package:lan_beam/core/protocol/pairing_qr_payload.dart';
 import 'package:lan_beam/core/protocol/protocol_constants.dart';
@@ -322,6 +323,19 @@ void main() {
       final decodedTampered = UdpMicPacket.decode(tampered);
       expect(decodedTampered, isNotNull);
       expect(decodedTampered!.verifyMac(authToken), isFalse);
+    });
+
+    test('v22WireEnvelopes round-trip and screen_wake parses', () {
+      final list = vectors['v22WireEnvelopes'] as List<dynamic>;
+      for (final item in list) {
+        final rawJson = jsonEncode(item);
+        final decoded = WireEnvelope.decode(rawJson);
+        expect(WireEnvelope.decode(decoded.encode()), equals(decoded));
+      }
+      expect(
+        MovieHotkey.tryParse('screen_wake'),
+        equals(MovieHotkey.screenWake),
+      );
     });
   });
 }

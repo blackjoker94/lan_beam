@@ -68,7 +68,8 @@ enum MovieHotkey {
   fullscreen('fullscreen'),
   subtitles('subtitles'),
   audioTrack('audio_track'),
-  screenOff('screen_off');
+  screenOff('screen_off'),
+  screenWake('screen_wake');
 
   final String wireValue;
   const MovieHotkey(this.wireValue);
@@ -123,6 +124,16 @@ final class MonitorPowerOffPlan extends HotkeyDispatchPlan {
 
   @override
   bool operator ==(Object other) => other is MonitorPowerOffPlan;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+}
+
+final class MonitorWakePlan extends HotkeyDispatchPlan {
+  const MonitorWakePlan();
+
+  @override
+  bool operator ==(Object other) => other is MonitorWakePlan;
 
   @override
   int get hashCode => runtimeType.hashCode;
@@ -201,6 +212,9 @@ abstract final class InputHotkeyRouter {
     if (hotkey == MovieHotkey.screenOff) {
       return const MonitorPowerOffPlan();
     }
+    if (hotkey == MovieHotkey.screenWake) {
+      return const MonitorWakePlan();
+    }
 
     final kind = activePlayer?.kind ?? MediaPlayerKind.unknown;
     final hwnd = activePlayer?.hwnd;
@@ -263,6 +277,7 @@ abstract final class InputHotkeyRouter {
         _ => HotkeyKeyChordPlan(targetHwnd: hwnd, virtualKey: vkKeyA),
       },
       MovieHotkey.screenOff => const MonitorPowerOffPlan(),
+      MovieHotkey.screenWake => const MonitorWakePlan(),
     };
   }
 }

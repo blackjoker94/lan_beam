@@ -68,6 +68,7 @@ const MACRO_KEYS: Array<{ vk: number; label: string }> = [
 const SYSTEM_ACTIONS: Array<{ id: SystemMacroKind; label: string }> = [
   { id: "lockPc", label: "Lock PC" },
   { id: "screenOff", label: "Monitor Off" },
+  { id: "wakeScreen", label: "Wake Screen (Monitor On)" },
   { id: "toggleMute", label: "Toggle Mute" },
   { id: "snippingTool", label: "Snipping Tool (Win+Shift+S)" },
   { id: "displaySwitch", label: "Display Switch (Win+P)" },
@@ -103,7 +104,13 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-const HOTKEYS: Array<{ id: InputMovieHotkey; label: string; danger?: boolean }> = [
+const HOTKEYS: Array<{
+  id: InputMovieHotkey;
+  label: string;
+  danger?: boolean;
+  primary?: boolean;
+}> = [
+  { id: "screen_wake", label: "Wake Screen", primary: true },
   { id: "fullscreen", label: "Fullscreen" },
   { id: "subtitles", label: "Subtitles" },
   { id: "audio_track", label: "Audio" },
@@ -210,7 +217,7 @@ export class InputPanel {
     for (const hk of HOTKEYS) {
       const btn = el(
         "button",
-        `btn input-hotkey-btn${hk.danger ? " danger" : ""}`,
+        `btn input-hotkey-btn${hk.danger ? " danger" : hk.primary ? " btn-pearl" : ""}`,
         hk.label,
       );
       btn.type = "button";
@@ -229,7 +236,8 @@ export class InputPanel {
         "input-keymap mono",
         "Fullscreen: Enter (PotPlayer) · Alt+Enter (MPC) · F (VLC/MPV/Browser)\n" +
           "Subtitles:  L (PotPlayer) · S (MPC) · V (VLC) · J (MPV) · C (Browser)\n" +
-          "Audio:      Alt+A (PotPlayer) · A (MPC) · B (VLC) · Shift+3 (MPV)",
+          "Audio:      Alt+A (PotPlayer) · A (MPC) · B (VLC) · Shift+3 (MPV)\n" +
+          "Display:    Wake Screen (SC_MONITORPOWER -1 + jiggle) · Screen Off (2)",
       ),
     );
     hotkeysCard.appendChild(keymapBox);

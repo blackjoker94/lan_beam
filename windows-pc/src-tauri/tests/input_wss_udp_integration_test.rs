@@ -312,11 +312,23 @@ async fn phase5_wss_negotiation_udp_input_typing_privacy_and_revocation() {
         .await
         .unwrap();
 
-    // Wait briefly until all 6 actions are recorded.
+    let mut wake_p = Map::new();
+    wake_p.insert("hotkey".into(), json!("screen_wake"));
+    ws_tx
+        .send(Message::Text(
+            WireEnvelope::new("h-2", EVENT_INPUT_HOTKEY, 1_767_016_000_045, wake_p)
+                .encode()
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+    // Wait briefly until all 7 actions are recorded.
     let mut actions = Vec::new();
     for _ in 0..40 {
         actions = mock_input.recorded_actions();
-        if actions.len() >= 6 {
+        if actions.len() >= 7 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -331,6 +343,7 @@ async fn phase5_wss_negotiation_udp_input_typing_privacy_and_revocation() {
     assert!(actions.contains(&RecordedInputAction::TypeText(secret_typed.into())));
     assert!(actions.contains(&RecordedInputAction::SpecialKey(SpecialKey::Enter)));
     assert!(actions.contains(&RecordedInputAction::MovieHotkey(MovieHotkey::Fullscreen)));
+    assert!(actions.contains(&RecordedInputAction::MovieHotkey(MovieHotkey::ScreenWake)));
 
     let snap = input_svc.snapshot();
     assert!(!snap.last_event_summary.contains(secret_typed));

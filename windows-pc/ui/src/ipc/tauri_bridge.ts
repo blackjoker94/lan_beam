@@ -449,13 +449,15 @@ export type InputMovieHotkey =
   | "fullscreen"
   | "subtitles"
   | "audio_track"
-  | "screen_off";
+  | "screen_off"
+  | "screen_wake";
 
 export type MacroModifier = "ctrl" | "shift" | "alt" | "win";
 
 export type SystemMacroKind =
   | "lockPc"
   | "screenOff"
+  | "wakeScreen"
   | "toggleMute"
   | "snippingTool"
   | "displaySwitch"

@@ -55,6 +55,7 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     "transfer.resume.v1",
     "transfer.folder.v1",
     "input.macros.v1",
+    "input.screen_wake.v1",
 ];
 
 // HTTP Headers (lowercase)

@@ -1,10 +1,10 @@
 # LanBeam — Zero-Internet Multi-PC (Rust + Tauri v2) ↔ Android (Flutter) Bridge (Engineering Plan)
 
 > [!IMPORTANT]
-> **Status:** `v1.0`–`v2.0` (Phases 1–10) **implemented and verified**.
+> **Status:** **Phases 1–12 implemented and verified for `v1.0.0`.** Version labels such as `v1.0`–`v2.2` in the engineering roadmap sections below were internal development milestones consolidated into the initial **`v1.0.0`** release.
 > - **Windows PC Hub (`windows-pc/`):** Native **Rust + Tauri v2** desktop application (`tokio` + `axum` + `rustls` backend + lightweight TypeScript/HTML/CSS WebView2 frontend).
 > - **Android Companion (`lib/` + `android/`):** **Flutter / Dart** app interoperating 1:1 with the Rust PC server over the language-agnostic **`lanbeam/1`** wire protocol.
-> - **Verification:** Cross-language golden vectors (`protocol/golden_vectors_v1.json`), Rust offline `fmt`/`clippy`/`test`, Flutter `analyze`/`test`, and `flutter-reviewer` audits all passing across Phases 1–10.
+> - **Verification:** Cross-language golden vectors (`protocol/golden_vectors_v1.json`), Rust offline `fmt`/`clippy`/`test`, Flutter `analyze`/`test`, and `flutter-reviewer` audits all passing across Phases 1–12.
 
 ---
 
@@ -445,8 +445,9 @@ sequenceDiagram
 | **Node.js Runtime** | ✅ Ready | Node.js `v24.13.1` — Tauri v2 frontend asset bundler (`vite`) |
 | **GitHub Repo** | ✅ Ready | `https://github.com/blackjoker94/lan_beam` (`PUBLIC`) |
 | **Android SDK / JDK** | ⚠️ Licenses pending | Android SDK `36.1.0` · OpenJDK `21` installed |
-| **Rust Toolchain (`rustup` / `cargo` / `rustc`)** | ❌ Not installed | Required to compile `windows-pc/src-tauri/` and install Tauri v2 CLI |
-| **MSVC C++ Build Tools & Windows SDK** | ❌ Not installed | Required by Rust `x86_64-pc-windows-msvc` linker and Tauri v2 Windows builds |
+| **Rust Toolchain (`rustup` / `cargo` / `rustc`)** | ✅ Ready | Installed at `%USERPROFILE%\.cargo\bin` — compiles `windows-pc/src-tauri/` |
+| **MSVC C++ Build Tools & Windows SDK** | ✅ Ready | Required by Rust `x86_64-pc-windows-msvc` linker and Tauri v2 Windows builds |
+| **Tauri v2 CLI** | ✅ Ready | `tauri-cli 2.13.1` available via `npx tauri` in `windows-pc/` |
 
 > [!WARNING]
 > **One-time commands before building native apps on this PC** (not needed for `flutter analyze` or Dart VM `flutter test`):

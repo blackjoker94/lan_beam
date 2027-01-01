@@ -13,6 +13,9 @@ use tokio_util::sync::CancellationToken;
 use crate::core::network::nic_enumerator::SystemNicEnumerator;
 use crate::core::platform::autostart_win::is_minimized_launch_arg;
 use crate::core::platform::clipboard_win::{TauriUrlLauncher, WindowsClipboardProvider};
+use crate::core::platform::single_instance_win::{
+    acquire_default_single_instance, SingleInstanceOutcome,
+};
 use crate::core::platform::tray_window::{
     handle_window_close_requested, setup_tray, show_main_window,
 };
@@ -35,6 +38,12 @@ pub const EVENT_STREAM_STATE_CHANGED: &str = "stream://state-changed";
 pub const EVENT_CAPTURE_STATE_CHANGED: &str = "capture://state-changed";
 
 pub fn run() {
+    let minimized_launch = is_minimized_launch_arg(std::env::args());
+    let mut single_instance_guard = match acquire_default_single_instance(!minimized_launch) {
+        SingleInstanceOutcome::Primary(guard) => Some(guard),
+        SingleInstanceOutcome::SecondarySignaled => return,
+    };
+
     install_crypto_provider();
 
     let cancel_token = CancellationToken::new();
@@ -161,9 +170,16 @@ pub fn run() {
             commands::capture_cmd::get_latest_cam_frame,
             commands::capture_cmd::stop_pc_audio_listen,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             setup_tray(app.handle())?;
-            if !is_minimized_launch_arg(std::env::args()) {
+            if let Some(mut guard) = single_instance_guard.take() {
+                let focus_handle = app.handle().clone();
+                guard.spawn_focus_listener(move || {
+                    show_main_window(&focus_handle);
+                });
+                app.manage(guard);
+            }
+            if !minimized_launch {
                 show_main_window(app.handle());
             }
 

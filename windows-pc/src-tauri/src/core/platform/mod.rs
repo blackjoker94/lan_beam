@@ -8,5 +8,6 @@ pub mod input_send_win;
 pub mod media_control_win;
 pub mod power_control_win;
 pub mod screen_capture_win;
+pub mod single_instance_win;
 pub mod telemetry_win;
 pub mod tray_window;

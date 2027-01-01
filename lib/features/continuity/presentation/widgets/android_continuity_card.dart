@@ -3,7 +3,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/lanbeam_card.dart';
-import '../../../../core/widgets/status_pill.dart';
 import '../cubit/continuity_cubit.dart';
 import '../cubit/continuity_state.dart';
 
@@ -55,7 +54,6 @@ class AndroidContinuityCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  StatusPill.beacon(label: 'v1.3', showDot: false),
                 ],
               ),
               if (status.isPhoneRinging) ...[

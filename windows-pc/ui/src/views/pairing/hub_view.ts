@@ -351,6 +351,7 @@ export class HubView {
   private readonly root: HTMLElement;
   private readonly cb: HubViewCallbacks;
 
+  private readonly versionPill: HTMLElement;
   private readonly topHostChip: HTMLSpanElement;
   private readonly topExtraIp: HTMLSpanElement;
   private readonly topStatusSlot: HTMLDivElement;
@@ -395,7 +396,8 @@ export class HubView {
     logo.appendChild(buildLogoSvg());
     brand.appendChild(logo);
     brand.appendChild(el("span", "brand-name", "LanBeam"));
-    brand.appendChild(buildStatusPill("v2.2", "muted", { dot: false, mono: true }));
+    this.versionPill = buildStatusPill("v1.0.0", "muted", { dot: false, mono: true });
+    brand.appendChild(this.versionPill);
     topBar.appendChild(brand);
 
     const hostWrap = el("div", "host-chip");
@@ -512,6 +514,12 @@ export class HubView {
     this.loading = false;
     this.errorMessage = null;
     this.render();
+  }
+
+  setAppVersion(version: string): void {
+    const normalized = version.trim();
+    if (!normalized) return;
+    this.versionPill.textContent = normalized.startsWith("v") ? normalized : `v${normalized}`;
   }
 
   setBusyDevice(deviceId: string | null): void {

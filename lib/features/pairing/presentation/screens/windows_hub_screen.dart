@@ -302,7 +302,7 @@ class _WhisperTopBar extends StatelessWidget {
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 const StatusPill.muted(
-                  label: 'v1.0',
+                  label: 'v1.0.0',
                   showDot: false,
                   monospace: true,
                   padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),

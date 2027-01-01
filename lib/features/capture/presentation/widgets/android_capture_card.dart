@@ -73,12 +73,6 @@ class AndroidCaptureCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: AppSpacing.sm),
-                      const StatusPill.muted(
-                        label: 'v2.1',
-                        showDot: false,
-                        monospace: true,
-                      ),
                       SizedBox(
                         width: 48,
                         height: 48,

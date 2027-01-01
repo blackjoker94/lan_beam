@@ -1,5 +1,15 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export async function getAppVersion(): Promise<string> {
+  try {
+    const version = await getVersion();
+    return version.trim() || "1.0.0";
+  } catch {
+    return "1.0.0";
+  }
+}
 
 export interface LocalDeviceInfo {
   deviceId: string;

@@ -16,6 +16,7 @@ import {
   deleteCustomMacro,
   executeMediaCommand,
   formatIpcError,
+  getAppVersion,
   getCaptureSnapshot,
   getClipboardSnapshot,
   getContinuitySnapshot,
@@ -166,6 +167,8 @@ async function bootstrap(): Promise<void> {
       );
     },
   });
+
+  void getAppVersion().then((v) => view.setAppVersion(v));
 
   const clipboardView = new ClipboardView({
     onPasteLocal: async () => {

@@ -52,3 +52,8 @@ windows-pc/node_modules/
 windows-pc/ui/dist/
 windows-pc/src-tauri/target/
 windows-pc/src-tauri/gen/
+
+# Android release signing secrets
+android/key.properties
+*.jks
+*.keystore
